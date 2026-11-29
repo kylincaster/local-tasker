@@ -1,42 +1,42 @@
-# Task Spooler PLUS
+# LocalTasker
 
-A **single-binary, multi-user job scheduler** — think of it as a lightweight Slurm for shared workstations. No daemons, no databases to configure, no cluster infrastructure. Just one `ts` binary.
+A **multi-user job scheduler** — think of it as a lightweight Slurm for shared workstations. No cluster infrastructure, no external database to configure, no autotools. Just two small binaries: `localtasker` (client) and `localtaskerhub` (server daemon).
 
-Originally a single-user task queue, Task Spooler PLUS has been transformed by **Kylin JIANG** into a multi-user job scheduler with crash recovery, cgroups resource isolation, and NUMA-aware CPU binding — bringing Slurm-like scheduling to small shared machines.
+Originally a single-user task queue, LocalTasker has been transformed by **Kylin JIANG** into a multi-user job scheduler with crash recovery, cgroups resource isolation, and NUMA-aware CPU binding — bringing Slurm-like scheduling to small shared machines.
 
 [中文文档](README_CN.md)
 
-## Why Task Spooler PLUS?
+## Why LocalTasker?
 
 ### vs. the original Task Spooler
 
-| | Original TS | TS PLUS |
+| | Original TS | LocalTasker |
 |---|---|---|
 | **Users** | One queue per user | Central server, multi-user with per-user slot limits |
 | **Recovery** | Jobs lost on crash | SQLite3 WAL — all jobs, states, timings survive crashes and reboots |
 | **Resource control** | None | cgroups v1/v2 CPU limiting, freezer pause/resume, NUMA CPU binding |
 | **Scheduling** | FIFO only | Dependency chains, wall-time auto-pause, `--at` scheduled execution |
-| **User management** | None | Dynamic user config, suspend/resume per user, `ts -X` hot-reload |
+| **User management** | None | Dynamic user config, suspend/resume per user, `localtasker -X` hot-reload |
 | **Client resilience** | Disconnected on server restart | Auto-reconnect, re-attach running jobs seamlessly |
 
 ### vs. Slurm
 
-| | Slurm | TS PLUS |
+| | Slurm | LocalTasker |
 |---|---|---|
-| **Setup** | `slurmctld`, `slurmd`, `munge`, MySQL, config files | One binary, one config file |
+| **Setup** | `slurmctld`, `slurmd`, `munge`, MySQL, config files | Two binaries, one config file |
 | **Target** | Clusters (hundreds–thousands of nodes) | Workstations (1 node, several–tens of users) |
 | **Multi-user** | ✓ | ✓ |
 | **Job recovery** | Via database | SQLite3 WAL |
-| **CPU/NUMA binding** | `--cpu-bind` / `--mem-bind` | `TS_CPU_BIND=1`, NUMA-aware allocator |
+| **CPU/NUMA binding** | `--cpu-bind` / `--mem-bind` | `LT_CPU_BIND=1`, NUMA-aware allocator |
 | **cgroups** | v1/v2 (via plugin) | v1/v2 (built-in) |
 | **Wall-time limits** | ✓ | ✓ (auto-pause + re-queue) |
 | **Per-job callbacks** | Epilog/Prolog scripts | `--on-finish` hook with placeholders |
 
-If you have a shared workstation with a handful of users running simulation or ML workloads, TS PLUS gives you Slurm-like job management without the operational burden.
+If you have a shared workstation with a handful of users running simulation or ML workloads, LocalTasker gives you Slurm-like job management without the operational burden.
 
 ## How it Started
 
-Task Spooler PLUS began as a fork of [Task Spooler by Lluís Batlle i Rossell](https://vicerveza.homeunix.net/~viric/soft/ts/). **Kylin JIANG** transformed it from a single-user queue into a multi-user system with:
+LocalTasker began as a fork of [Task Spooler by Lluís Batlle i Rossell](https://vicerveza.homeunix.net/~viric/soft/ts/). **Kylin JIANG** transformed it from a single-user queue into a multi-user system with:
 
 - **cgroups v1/v2** — CPU quota limiting, freezer-based pause/resume, cpuset NUMA binding
 - **SQLite3 crash recovery** — jobs, states, and timing data survive reboots
@@ -56,39 +56,40 @@ Task Spooler PLUS began as a fork of [Task Spooler by Lluís Batlle i Rossell](h
 - **Global user control** — suspend/resume all jobs for a single user
 - **Comprehensive output** in default, JSON, and tab-separated formats
 - **Simple build** — just `make` (no autotools)
-- **Optional stderr separation** for better log management
 - **PID lookup** (`--find-by-pid`) to identify which job owns a process (including descendants)
 - **Scheduled execution** (`--at`) — delay jobs until a specified time (+5m, 14:00, 2025-06-01T14:00)
-- **CPU binding** (`TS_CPU_BIND`) — NUMA-aware topology-based CPU allocation with cgroups cpuset v1/v2, HT exclusion, and crash-restart recovery
+- **CPU binding** (`LT_CPU_BIND`) — NUMA-aware topology-based CPU allocation with cgroups cpuset v1/v2, HT exclusion, and crash-restart recovery
 - **Crash survival** — jobs persist through server restart with automatic client reconnect
 - **Post-job hook** (`--on-finish`) — run a command after a job finishes, with access to job info via placeholders
 
 ## Tools
 
-- `tools/migrate_uid.py` — Migrate old `ts_UID` column (vec index) to Linux UIDs
+- `tools/migrate_uid.py` — Migrate old `ts_UID` column (vec index) to Linux UIDs in `localtasker.db`
 - `tools/clear_finished.py` — Clear or `--drop` + recreate the Finished table
 
 ## Quick Start
 
 ```bash
-make                      # build (cgroups v1, default)
-make CGROUP_V2=1          # build with cgroups v2 support
-make TS_CPU_BIND=1        # build with CPU binding (cgroups cpuset)
-make CGROUP_V2=1 TS_CPU_BIND=1  # build with both cgroups v2 + CPU binding
-sudo ./ts --daemon        # start the server as daemon (root only)
-./ts -l                   # list jobs
-./ts sleep 30             # enqueue a job
-./ts -r <id>              # remove a job
-./ts -k <id>              # kill a running job
-./ts -w <id>              # wait for a job to finish
+make                            # build client + server (cgroups v1, default)
+make CGROUP_V2=1                # build with cgroups v2 support
+make LT_CPU_BIND=1              # build with CPU binding (cgroups cpuset)
+make CGROUP_V2=1 LT_CPU_BIND=1  # build with both cgroups v2 + CPU binding
+sudo ./localtaskerhub --daemon  # start the server as daemon (root only)
+./localtasker -l                # list jobs
+./localtasker sleep 30          # enqueue a job
+./localtasker -r <id>           # remove a job
+./localtasker -k <id>           # kill a running job
+./localtasker -w <id>           # wait for a job to finish
 ```
+
+When no server is running, the `localtasker` client starts `localtaskerhub` automatically if it is executed as root (see [Two binaries](#two-binaries)).
 
 ### Per-job callback example
 
 `--on-finish` lets you run a command after a job finishes, with full job info via placeholders:
 
 ```bash
-./ts --on-finish "cat > job-{jobid}.info << 'EOF'
+./localtasker --on-finish "cat > job-{jobid}.info << 'EOF'
  pid={pid}  label={label}  exitcode={exitcode}
  realtime={realtime} usertime={usertime} systime={systime} pausetime={pausetime}
  start_time={start_time}
@@ -103,50 +104,64 @@ After the job finishes, `job-<id>.info` will contain all the resolved values —
 ## Build & Install
 
 ```bash
-make                      # Build `ts` binary
+make                      # Build `localtasker` (client) + `localtaskerhub` (server)
 make CGROUP_V2=1          # Build with cgroups v2
-make clean                # Remove objects and binary
+make clean                # Remove objects and both binaries
 ./install_make            # Install to /usr/local (needs root)
 ```
+
+`make install` installs both binaries to `$(PREFIX)/bin` plus `localtasker.1` to `$(PREFIX)/share/man/man1`. A systemd unit is provided as `localtasker.service` (it runs `localtaskerhub --daemon`).
 
 **Default paths** (override via environment variables):
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `TS_SOCKET` | `$TMPDIR/socket-ts.root` | Unix socket |
-| `TS_USER_PATH` | `/home/kylin/task-spooler/user.txt` | User config |
-| `TS_LOGFILE_PATH` | `/home/kylin/task-spooler/log.txt` | Job log |
-| `TS_SQLITE_PATH` | `/home/kylin/task-spooler/task-spooler.db` | SQLite database |
-| `TS_SLOTS` | `1` | Max concurrent jobs |
-| `TS_MAXFINISHED` | `1000` | Max finished jobs |
-| `TS_MAX_WALL_TIME` | `10080` (minutes) | Max wall-time limit |
-| `TS_FIRST_JOBID` | `1000` | Starting job ID |
+| `LT_SOCKET` | `$TMPDIR/socket-lt.root` | Unix socket |
+| `LT_USER_PATH` | `/home/kylin/Public/task-spooler/user.txt` | User config |
+| `LT_LOGFILE_PATH` | `/home/kylin/Public/task-spooler/log.txt` | Job log |
+| `LT_SQLITE_PATH` | `/home/kylin/Public/task-spooler/localtasker.db` | SQLite database |
+| `LT_SLOTS` | `1` | Max concurrent jobs |
+| `LT_MAXFINISHED` | `1000` | Max finished jobs |
+| `LT_MAX_WALL_TIME` | `604800` (seconds, 7 days) | Max wall-time limit |
+| `LT_FIRST_JOBID` | `1000` | Starting job ID |
+| `LT_SERVER_BIN` | *(unset)* | Path to the `localtaskerhub` binary the client launches |
 
 Edit `defaults.h` to change the built-in defaults.
 
+## Migrating from Task Spooler PLUS 2.x
+
+1. **Environment variables** — every `TS_*` variable is now `LT_*`: `TS_SOCKET`→`LT_SOCKET`, `TS_SLOTS`→`LT_SLOTS`, `TS_USER_PATH`→`LT_USER_PATH`, `TS_LOGFILE_PATH`→`LT_LOGFILE_PATH`, `TS_SQLITE_PATH`→`LT_SQLITE_PATH`, `TS_MAXFINISHED`→`LT_MAXFINISHED`, `TS_MAX_WALL_TIME`→`LT_MAX_WALL_TIME`, `TS_SORTJOBS`→`LT_SORTJOBS`, `TS_SAVELIST`→`LT_SAVELIST`, `TS_ONFINISH`→`LT_ONFINISH`, `TS_ENV`→`LT_ENV`, `TS_MAXCONN`→`LT_MAXCONN`, `TS_FIRST_JOBID`→`LT_FIRST_JOBID`, `TS_NO_CPU_BIND`→`LT_NO_CPU_BIND`. The new `LT_SERVER_BIN` selects the server binary.
+2. **Database file** — the default is now `localtasker.db` instead of `task-spooler.db`. Stop the server, then `mv task-spooler.db* localtasker.db*` (or point `LT_SQLITE_PATH` at the old file). The schema — including the `ts_UID` column name — is unchanged, so an old database keeps working as-is.
+3. **Socket path** — `/tmp/socket-ts.root` is now `/tmp/socket-lt.root`; the error log follows as `<socket>.error`. The stale socket file can be removed once the old server is stopped.
+4. **cgroup prefixes** — `TASK_SPOOLER_*` directories are now `LOCALTASKER_*`. Stop the old server before upgrading and sweep the leftovers (v1: `/sys/fs/cgroup/{cpu,freezer,cpuset}/TASK_SPOOLER_*`, v2: `/sys/fs/cgroup/TASK_SPOOLER_*`).
+5. **Output files** — new jobs write `lt_out.*` instead of `ts_out.*`. Old files stay readable.
+6. **systemd** — `sudo systemctl disable --now task-spooler.service`, install the new unit, then `sudo systemctl enable --now localtasker.service` (`ExecStart=/usr/local/bin/localtaskerhub --daemon`).
+7. **CLI** — `--lock-ts` / `--unlock-ts` are now `--lock-lt` / `--unlock-lt`.
+8. **Version pairing** — the client and server must be replaced together: the protocol version is 733 and a mismatched pair is rejected.
+
 ## User Configuration
 
-The server reads a user config file (path from `TS_USER_PATH`) mapping **usernames** to **max slot counts**. Usernames are resolved to Linux UIDs via `getpwnam()` — no need to manually specify UIDs.
+The server reads a user config file (path from `LT_USER_PATH`) mapping **usernames** to **max slot counts**. Usernames are resolved to Linux UIDs via `getpwnam()` — no need to manually specify UIDs.
 
 **user.txt** format:
 
 ```
 # <username> <max_slots>
-TS_SLOTS = 16
+LT_SLOTS = 16
 john    4
 mary    2
 ```
 
 Root (uid=0) is automatically added with full control.
 
-The config can be refreshed at runtime via `ts -X` (root only). The refresh only allows **adding** new users — existing users cannot be removed or have their slots changed.
+The config can be refreshed at runtime via `localtasker -X` (root only). The refresh only allows **adding** new users — existing users cannot be removed or have their slots changed.
 
 ## How it works
 
-A **server process** runs as root, managing jobs in memory and persisting state to SQLite3. **Client processes** connect via a Unix socket. The server never executes user commands — clients fork and run jobs themselves, preserving the user's environment, ulimits, and working directory.
+A **server process** (`localtaskerhub`) runs as root, managing jobs in memory and persisting state to SQLite3. **Client processes** (`localtasker`) connect via a Unix socket. The server never executes user commands — clients fork and run jobs themselves, preserving the user's environment, ulimits, and working directory.
 
 ```
-ts (client)  ──Unix socket──▶  ts (server daemon)
+localtasker (client)  ──Unix socket──▶  localtaskerhub (server daemon)
    │                              │
    fork() + exec(cmd)             │  manages queue, slots, users
    │                              │  persists to SQLite3 (WAL)
@@ -154,6 +169,16 @@ ts (client)  ──Unix socket──▶  ts (server daemon)
 ```
 
 On crash, the client auto-reconnects and re-attaches running jobs. On reboot, all job state is restored from SQLite.
+
+### Two binaries
+
+`localtasker` is the client CLI; `localtaskerhub` is the server daemon. The client locates the server binary in this order:
+
+1. `LT_SERVER_BIN` environment variable
+2. `localtaskerhub` next to the running client binary (same directory as `/proc/self/exe`)
+3. `localtaskerhub` from `PATH`
+
+When no server is listening and the client runs as root, it automatically launches `localtaskerhub` and waits for the socket to come up. `--daemon` / `--only-daemon` exec the server binary in place.
 
 ### Cgroups support
 
@@ -176,98 +201,109 @@ The server checks `/proc` on `--daemon` startup: if another instance of the same
 
 ### Common problems
 
-- **Server stuck**: remove the socket file (`/tmp/socket-ts.root`), then restart
+- **Server stuck**: remove the socket file (`/tmp/socket-lt.root`), then restart
 - **After SIGKILL**: `.db-wal` and `.db-shm` files persist — SQLite auto-recovers on next open
 - **After crash**: running jobs lose exit code and signal information
 
 ## Manual
 
-See `man ts` or run `ts -h` for the full command reference.
+See `man localtasker` or run `localtasker -h` for the full command reference.
 
 ```
-Task Spooler PLUS 2.6.7 - a multi-user job scheduler like slurm.
+LocalTasker 2.8.0 - a multi-user job scheduler like slurm.
 Copyright (C) 2007-2026  Kylin JIANG - Duc Nguyen - Lluis Batlle i Rossell
 
+
+usage: ./localtasker [action] [-nfd] [-L <lab>] [-D <id>] [cmd...]
+
 Environment Variables:
-  TS_SOCKET        : Unix socket path (default: $TMPDIR/socket-ts.root)
-  TS_SLOTS         : Max concurrent jobs (server start, default: 1)
-  TS_USER_PATH     : User config file path (server start)
-  TS_LOGFILE_PATH  : Job log path (server start)
-  TS_SQLITE_PATH   : SQLite DB path (server start)
-  TS_MAXFINISHED   : Max finished jobs (default: 1000)
-  TS_MAX_WALL_TIME : Max wall-time (default: 10080 min)
-  TS_MAXCONN       : Max connections (default: 1000)
-  TS_SORTJOBS      : Job queue sorting control
-  TS_SAVELIST      : Crash recovery file for job list
-  TS_ENV           : Command to gather job info during enqueue
-  TS_ONFINISH      : Default on-finish command (overridden by --on-finish)
-  TMPDIR           : Temporary output directory
+  LT_SOCKET        : Unix socket path (default: $TMPDIR/socket-lt.root)
+  LT_SERVER_BIN    : Path to the localtaskerhub server binary (auto-launch)
+  LT_SERVICE_NAME  : Service name (default: intel_laptop)
+  LT_MAXFINISHED   : Max finished jobs in queue (default: 1000)
+  LT_MAXCONN       : Max concurrent connections (max 1000, default: 1000)
+  LT_ENV           : Command to gather job info during enqueue
+  LT_ONFINISH      : Default on-finish command (overridden by --on-finish)
+  LT_SAVELIST      : Crash recovery file for job list
+  LT_SLOTS         : Max concurrent jobs (server start, default: 1)
+  LT_USER_PATH     : User config file path (server start)
+  LT_LOGFILE_PATH  : Job log path (server start)
+  LT_SQLITE_PATH   : SQLite DB path for logs (server start)
+  LT_FIRST_JOBID   : Initial job ID (server start, default: 1000)
+  LT_SORTJOBS      : Job queue sorting control (server start)
+  LT_MAX_WALL_TIME : Max job wall-time in seconds (server start, default: 604800)
+  LT_SERVER_BIN    : Server binary the client launches (default: auto-detect)
+  TMPDIR           : Temporary Output files directory
 
 Long option actions:
-  --getenv [var]          Get server environment variable
-  --setenv [var]          Set server environment flag
-  --unsetenv [var]        Remove server environment flag
-  --get-label || -a [id]  Show job label
-  --full-cmd || -F [id]   Show full command
-  --find-by-pid [pid]     Find which running job a PID belongs to
-  --check-daemon           Verify daemon status
-  --count-running || -R   Count running jobs
-  --last-queue-id || -q   Show last added job ID
-  --get-logdir             Display log directory path
-  --set-logdir [path]     Configure log directory
-  --serialize || -M [fmt] Export job list (default/json/tab)
-                          Use -M json -J <id> for single job JSON
-  --pause [jobid]          Pause specified job
-  --cont [jobid]          Resume paused job
-  --suspend [USER]        Suspend user
-  --resume [USER]         Resume user
-  --lock                  Lock server
-  --unlock                Release server lock
-  --at <time>             Schedule: +5m, 14:00, 06-01_14:00, 2025-06-01T14:00
-  --on-finish <template>  Run command after job finishes
-                          Placeholders: {jobid} {output} {exitcode} {pid} {label}
-                          {command} {realtime} {usertime} {systime}
-                          {pausetime} {start_time} {enque_time} {end_time} {slots}
-  --wtime [dur]           Wall time limit (e.g. 30s, 3.4m, 1.5H, 2d)
-  --add-wtime [dur]       Increase job wall time (root only)
-  --job [id] || -J [id]  Specify job ID
-  --daemon                Run as daemon (root only)
-  --no-bind-defrag        Disable defrag (server start, root only)
+  --getenv [var]              Get server environment variable
+  --setenv [var]              Set server environment flag
+  --unsetenv [var]            Remove server environment flag
+  --get-label, -a [id]        Show job label (last added if unspecified)
+  --full-cmd, -F [id]         Show full command (last added if unspecified)
+  --check-daemon              Verify daemon status
+  --count-running, -R         Count running jobs
+  --last-queue-id, -q         Show last added job ID
+  --get-logdir                Display log directory path
+  --set-logdir [path]         Configure log directory
+  --serialize, -M [fmt]       Export job list (default/json/tab)
+                              Use -M json -J <id> for single job JSON
+  --tmp                       Store logs in tmp folder
+  --pause [id]                Pause specified job
+  --cont [id]                 Resume paused job
+  --requeue [id]              Requeue a running/paused job (move to tail)
+  --suspend [user]            Pause tasks and lock account
+  --resume [user]             Resume tasks and unlock account
+  --lock-lt                   Lock server (30 sec; root no timeout)
+  --unlock-lt                 Release server lock
+  --wtime [time]              Wall time limit (30s, 3.4m, 1.5H, 2d)
+  --find-by-pid [pid]         Find job that owns a PID
+  --on-finish [tmpl]          Run command after job finishes
+                              Placeholders: {jobid} {output} {exitcode} {pid}
+                              {label} {command} {realtime} {slots}
+  --at [time]                 Schedule: +5m, 14:00, 2025-06-01T14:00
+  --no-bind                   Disable CPU binding
+  --no-bind-defrag            Disable CPU defrag (server start)
+  --n-retry [N]               Max retries if job fails within 15 sec
+  --add-wtime [time]          Add/subtract job wall time (root only, negative OK)
+  --job, -J [id]              Specify job ID for command
+  --daemon                    Run as daemon (root only)
+  --start-service             Start server as system service (root only)
+  --only-daemon               Run as sole daemon, kill competing root instances (root only)
 
 Actions:
-  -A           List info for all users
-  -X           Refresh user config (root only)
-  -K           Stop server (root only)
-  -C           Clear finished jobs
-  -l           Show job list (default)
-  -S [num]     Get/set max concurrent jobs (root only)
-  -t [id]      Tail last 10 lines of output
-  -c [id]      Show complete output
-  -p [id]      Display job PID
-  -o [id]      Show output file path
-  -i [id]      Display job info
-  -s [id]      Show job state
-  -r [id]      Remove job
-  -w [id]      Wait for job
-  -k [id]      Send SIGTERM to job
-  -T           SIGTERM all jobs (root only)
-  -u [id]      Prioritize job
-  -U <id-id>   Swap two jobs
-  -h           Show help
-  -V           Display version
+  -A              List all users' jobs
+  -X              Reload user config (root only, max 100 users)
+  -K              Stop server (root only)
+  -C              Clear finished jobs
+  -l              Show job list (default)
+  -S [num]        Get/set max slots (root only)
+  -t [id]         Tail last 10 lines
+  -c [id]         Show complete output
+  -p [id]         Show PID
+  -o [id]         Show output file path
+  -i [id]         Show job info
+  -s [id]         Show job state
+  -r [id]         Remove job
+  -w [id]         Wait for job completion
+  -k [id]         Send SIGTERM
+  -T              SIGTERM all jobs (root only)
+  -u [id]         Prioritize job
+  -U [id-id]      Swap two jobs
+  -h, --help      Show this help
+  -V              Show version
 
-Options adding jobs:
-  -B           Exit if server full
-  -n           Disable output storage
-  -E           Separate stderr
-  -O           Set log filename
-  -z           Gzip output
-  -f           Run in foreground
-  -d           Run after last job
-  -D <id,...>  Run after specified IDs
-  -W <id,...>  Run after successful IDs
-  -L [label]   Assign job label
-  -N [num]     Required slots (default: 1)
+Job options:
+  -B              Exit if queue full
+  -n              Discard output
+  -O [name]       Set output filename
+  -z              Gzip output
+  -f              Run in foreground
+  -d              Run after last queued job
+  -D [ids]        Run after specified job IDs complete
+  -W [ids]        Run after successful (exit 0) job IDs
+  -L [label]      Assign a label
+  -N [num]        Request slots (default 1, minimum 1)
 ```
 
 ## History
@@ -279,7 +315,7 @@ Options adding jobs:
 - Gnomeye maintains the AUR package.
 - Eric Keller wrote a nodejs web server for the task spooler queue.
 - Duc Nguyen developed GPU support.
-- **Kylin JIANG** transformed Task Spooler into Task Spooler PLUS: multi-user architecture with central server, SQLite3 WAL crash recovery, cgroups v1/v2 (CPU limiting, freezer, cpuset NUMA binding), NUMA-aware CPU binding allocator with auto-defrag, wall-time auto-pause, dynamic user management with hot-reload, client auto-reconnect, scheduled execution (`--at`), per-job hooks (`--on-finish`), PID lookup, and hundreds of stability fixes.
+- **Kylin JIANG** transformed Task Spooler into LocalTasker: multi-user architecture with central server, SQLite3 WAL crash recovery, cgroups v1/v2 (CPU limiting, freezer, cpuset NUMA binding), NUMA-aware CPU binding allocator with auto-defrag, wall-time auto-pause, dynamic user management with hot-reload, client auto-reconnect, scheduled execution (`--at`), per-job hooks (`--on-finish`), PID lookup, and hundreds of stability fixes.
 
 ## License
 

@@ -2,15 +2,17 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## What is ts?
+## What is localtasker?
 
-**Task Spooler PLUS (`ts`) is a C-language multi-user job scheduler — think of it as a lightweight Slurm for shared workstations.** A single `ts` binary acts as both client and server, communicating over a Unix domain socket. No daemon management, no database setup, no cluster infrastructure.
+**LocalTasker is a C-language multi-user job scheduler — think of it as a lightweight Slurm for shared workstations.** It ships as two binaries that talk over a Unix domain socket: `localtasker` (client CLI) and `localtaskerhub` (server daemon). No daemon management, no database setup, no cluster infrastructure.
+
+The client locates the server binary via `find_server_binary()` (`client_main.c`): `LT_SERVER_BIN` env var → `localtaskerhub` in the directory of `/proc/self/exe` → `localtaskerhub` on `PATH`. If no server is listening and the client runs as root, it forks and execs `localtaskerhub` and polls until the socket accepts.
 
 ### One-line mental model
 
 ```
-You type "ts sleep 30" → main.c parses CLI → client sends NEWJOB over Unix socket
-→ server enqueues → next_run_job() fires when slots/deps are ready →
+You type "localtasker sleep 30" → client_main.c parses CLI → client sends NEWJOB over Unix socket
+→ server (localtaskerhub) enqueues → next_run_job() fires when slots/deps are ready →
 server tells client to RUNJOB → client fork()+execvp(your command) →
 waitpid() → server gets ENDJOB → writes SQLite, frees slots, triggers callbacks
 ```
@@ -21,30 +23,30 @@ Shared workstations with a handful of users running simulation, ML training, or 
 
 ### Key differentiators vs. original Task Spooler
 
-| | Original TS | TS PLUS |
+| | Original TS | LocalTasker |
 |---|---|---|
 | **Users** | One queue per user | Central server, multi-user with per-user slot limits |
 | **Recovery** | Jobs lost on crash | SQLite3 WAL — all jobs survive crashes and reboots |
 | **Resource control** | None | cgroups v1/v2 CPU limiting, freezer pause/resume, NUMA CPU binding |
 | **Scheduling** | FIFO only | Dependency chains, wall-time auto-pause, `--at` scheduled execution |
-| **User mgmt** | None | Dynamic user config, suspend/resume per user, `ts -X` hot-reload |
+| **User mgmt** | None | Dynamic user config, suspend/resume per user, `localtasker -X` hot-reload |
 | **Resilience** | Disconnected on server restart | Auto-reconnect, re-attach running jobs seamlessly |
 
 ## Build & Run
 
 ```bash
-make                      # Build `ts` binary (cgroups v1, default)
+make                      # Build `localtasker` (client) + `localtaskerhub` (server)
 make CGROUP_V2=1          # Build with cgroups v2 support
-make clean                # Remove objects and binary
+make clean                # Remove objects and both binaries
 ./install_make            # Install to /usr/local (needs root)
 ./testbench.sh            # Integration test script
 ```
 
-No configure step needed. No unit test framework — `testbench.sh` exercises the binary end-to-end.
+No configure step needed. No unit test framework — `testbench.sh` exercises the binaries end-to-end.
 
 Build uses `-std=gnu11 -Wall -ansi -pedantic -fcommon -Wno-format-truncation`. The `version.h` is generated at build time or created manually; `Makefile` appends git describe output when inside a worktree.
 
-CPU binding (`TS_CPU_BIND`): requires `hwloc-calc` (from hwloc) to generate topology headers.
+CPU binding (`LT_CPU_BIND`): requires `hwloc-calc` (from hwloc) to generate topology headers.
 
 **Installing hwloc**:
 ```bash
@@ -86,34 +88,35 @@ python3 tools/gen_topology.py          # generate all non-trivial strategies
 python3 tools/gen_topology.py by_l2    # generate a specific strategy
 python3 tools/gen_topology.py --ht     # include HT siblings
 cp topology_by_l2.h topology.h         # pick one and link
-make TS_CPU_BIND=1                     # build with CPU binding
-make TS_CPU_BIND=1 CGROUP_V2=1        # CPU binding + cgroups v2
+make LT_CPU_BIND=1                     # build with CPU binding
+make LT_CPU_BIND=1 CGROUP_V2=1        # CPU binding + cgroups v2
 ```
 
 ## Architecture
 
-**Client-server over Unix domain socket** (usually `/tmp/socket-ts.root`). The server must run as root (uses `SO_PEERCRED` for auth). The client forks and executes the actual job — the server never runs user commands.
+**Client-server over Unix domain socket** (usually `/tmp/socket-lt.root`). The server (`localtaskerhub`) must run as root (uses `SO_PEERCRED` for auth). The client (`localtasker`) forks and executes the actual job — the server never runs user commands.
 
 ### Process model
 
 ```
-ts (client)  ──Unix socket──▶  ts (server daemon)
+localtasker (client)  ──Unix socket──▶  localtaskerhub (server daemon)
    │                              │
    fork() + exec(cmd)             │  manages queue, slots, users
    │                              │  persists to SQLite3
    waitpid() → notify server      │
 ```
 
-1. `main.c` — CLI arg parsing (`parse_opts`), dispatches to `c_*` client functions
-2. `server_start.c` — socket path creation, auto-launches server if not running via `ensure_server_up()`
+1. `client_main.c` — client CLI: `parse_opts()` and dispatch to `c_*` client functions; also `find_server_binary()` + auto-launch of `localtaskerhub`
+2. `main.c` — server entry point (`localtaskerhub`): version/help banner for the hub, boot sequence, `ensure_server_up(1)`
 3. `server.c` — `server_main()` → `server_loop()`: single-threaded `select()` loop over client connections
-4. `client.c` — client-side message send/recv for every action (queue, list, kill, tail, etc.)
-5. `jobs.c` — core job queue: `vec_t active_jobs` / `vec_t finished_jobs`, job lifecycle (QUEUED→RUNNING→FINISHED), slot accounting, wall-time timeout check, dependency resolution, cgroups freeze/thaw integration
-6. `execute.c` — `run_job()`: fork+exec the user command, capture exit status and timing
-7. `sqlite.c` — SQLite3 persistence: `Jobs` table (active queue), `Finished` table (completed), `Global` table (jobid counter). Schema mirrors `struct Job`/`Result`/`Procinfo`
-8. `cgroups.c` — cgroups v1/v2: CPU quota limiting and freezer-based pause/resume. V2 selected via `-DCGROUP_V2` compile flag
-9. `runtime_limit.c` — wall-time enforcement helpers, `parse_time()` for human durations like "30s", "3.4m", "1.5H", "2d"
-10. `user.c` — multi-user config in `vec_t users_vec`, `struct User` with `uid_t uid`, slot mapping, user lock/suspend state
+4. `server_start.c` — socket path creation, `ensure_server_up()` / `wait_server_up()`, single-instance guard (`ensure_single_instance_kill`)
+5. `client.c` — client-side message send/recv for every action (queue, list, kill, tail, etc.)
+6. `jobs.c` — core job queue: `vec_t active_jobs` / `vec_t finished_jobs`, job lifecycle (QUEUED→RUNNING→FINISHED), slot accounting, wall-time timeout check, dependency resolution, cgroups freeze/thaw integration
+7. `execute.c` — `run_job()`: fork+exec the user command, capture exit status and timing
+8. `sqlite.c` — SQLite3 persistence: `Jobs` table (active queue), `Finished` table (completed), `Global` table (jobid counter). Schema mirrors `struct Job`/`Result`/`Procinfo`
+9. `cgroups.c` — cgroups v1/v2: CPU quota limiting and freezer-based pause/resume. V2 selected via `-DCGROUP_V2` compile flag
+10. `runtime_limit.c` — wall-time enforcement helpers, `parse_time()` for human durations like "30s", "3.4m", "1.5H", "2d"
+11. `user.c` — multi-user config in `vec_t users_vec`, `struct User` with `uid_t uid`, slot mapping, user lock/suspend state
 
 ### Key data structures
 
@@ -126,14 +129,14 @@ ts (client)  ──Unix socket──▶  ts (server daemon)
 ### Full request flow (submitting a job)
 
 ```
-ts sleep 30
+localtasker sleep 30
   │
   ├─ main.c: parse_opts()
   │   → command_line.request = c_QUEUE
   │   → command_line.command = ["sleep", "30"]
   │
   ├─ server_start.c: ensure_server_up()
-  │   → if server not running, fork()+exec(ts --daemon)
+  │   → if server not running, fork()+exec(localtaskerhub --daemon)
   │
   ├─ client.c: c_new_job()
   │   → build Msg{NEWJOB, command, path, env, slots, wall_time...}
@@ -172,7 +175,7 @@ ts sleep 30
   │   │   │   └─ execvp("sleep", ["30"])
   │   │   └─ PARENT: run_parent()
   │   │       ├─ read output filename + start time from pipe
-  │   │       ├─ install SIGINT handler for ts -k
+  │   │       ├─ install SIGINT handler for localtasker -k
   │   │       ├─ send Msg{RUNJOB_OK, ofname, pid} to server
   │   │       ├─ waitpid(pid)  # blocks until child exits
   │   │       ├─ times() → calculate real/user/system_sec
@@ -185,7 +188,7 @@ ts sleep 30
   │   ├─ cgroups_clean_job()  # remove cgroup directory
   │   ├─ cpu_bind_free()  # release CPU allocation
   │   ├─ notify_errorlevel() → wake dependent jobs
-  │   ├─ on_finish hook (TS_ONFINISH or --on-finish)
+  │   ├─ on_finish hook (LT_ONFINISH or --on-finish)
   │   └─ next_run_job()  # try to dispatch waiting jobs
   │
   └─ Final state: job is FINISHED in finished_jobs vec + "Finished" DB table
@@ -202,26 +205,26 @@ QUEUED    RUNNING (on resume/cont)
               ↓
          ABNORMAL (health check: stuck job, slots freed)
               ↓
-         FINISHED (ts -k → SIGTERM → ENDJOB)
+         FINISHED (localtasker -k → SIGTERM → ENDJOB)
               
 Special states: HOLDING_CLIENT (queue full), DELINK (client disconnected)
 ```
 
 ### User auth & slots
 
-The server reads a user config file (path from `TS_USER_PATH` or env var) that maps usernames to max slot counts. Usernames are resolved to UIDs via `getpwnam()`. Users are stored in a dynamic `vec_t users_vec` with `struct User` entries. `SO_PEERCRED` on the Unix socket identifies the caller — the server looks up the peer's UID in the user vec. Root (UID 0) has full control. Each user gets a slot budget; jobs specify required slots via `-N`.
+The server reads a user config file (path from `LT_USER_PATH` or env var) that maps usernames to max slot counts. Usernames are resolved to UIDs via `getpwnam()`. Users are stored in a dynamic `vec_t users_vec` with `struct User` entries. `SO_PEERCRED` on the Unix socket identifies the caller — the server looks up the peer's UID in the user vec. Root (UID 0) has full control. Each user gets a slot budget; jobs specify required slots via `-N`.
 
 **user.txt format**:
 ```
 # <username> <max_slots>
-#TS_SLOTS = 16         # global default (can be overridden per-user)
+#LT_SLOTS = 16         # global default (can be overridden per-user)
 john    4
 mary    2
 ```
 
-### CPU Binding (TS_CPU_BIND)
+### CPU Binding (LT_CPU_BIND)
 
-Optional compile-time feature activated with `make TS_CPU_BIND=1`.
+Optional compile-time feature activated with `make LT_CPU_BIND=1`.
 
 1. **tools/gen_topology.py** — runs `hwloc-calc`, detects NUMA nodes, L2/L3/L1 caches, and PUs. Generates `topology_{strategy}.h` with `#define` constants (`NUM_NODES`, `NUM_GROUPS`, `MAX_CORES_PER_GROUP`, `MAX_OS_CPU`, `MAX_GROUPS_PER_NODE`) + `TOPOLOGY_INIT` macro. Handles HT exclusion/inclusion. Skips trivial strategies (1:1 object-to-core mapping) and duplicate topologies. Auto-selects best strategy by average cores/group closest to 4.
 2. **cpu_bind.c** — allocator: best-fit group selection, cross-node merge. Tracks CPU ownership via `cpu_owner[]` array using real job IDs.
@@ -245,20 +248,22 @@ Build with `make CGROUP_V2=1` for cgroups v2, or just `make` for v1 (default). P
 
 ### Environment variables
 
-Key overrides: `TS_SOCKET`, `TS_SLOTS`, `TS_USER_PATH`, `TS_LOGFILE_PATH`, `TS_SQLITE_PATH`, `TS_MAXFINISHED`, `TS_MAX_WALL_TIME`, `TS_SORTJOBS`, `TS_SAVELIST`, `TS_ONFINISH`.
+Key overrides: `LT_SOCKET`, `LT_SLOTS`, `LT_USER_PATH`, `LT_LOGFILE_PATH`, `LT_SQLITE_PATH`, `LT_MAXFINISHED`, `LT_MAX_WALL_TIME`, `LT_SORTJOBS`, `LT_SAVELIST`, `LT_ONFINISH`.
+
+Client-only: `LT_SERVER_BIN` — path to the `localtaskerhub` binary the client launches (see `find_server_binary()` in `client_main.c`).
 
 ## Wall-Time Timeout Mechanism
 
 ### How wall-time is set
 
 ```
-ts --wtime 30s   sleep 100     # job runs max 30 seconds
-ts --wtime 2.5h  make -j8     # max 2.5 hours
-ts --wtime 1d    ./train.py   # max 1 day
+localtasker --wtime 30s   sleep 100     # job runs max 30 seconds
+localtasker --wtime 2.5h  make -j8     # max 2.5 hours
+localtasker --wtime 1d    ./train.py   # max 1 day
 ```
 
 - Use `--wtime` with a duration string (suffixes: `s`, `m`, `H`, `d`, `w`; no suffix = seconds).
-- Default is **7 days** (`DEFAULT_MAX_WALL_TIME = 604800`), overridden by env `TS_MAX_WALL_TIME`.
+- Default is **7 days** (`DEFAULT_MAX_WALL_TIME = 604800`), overridden by env `LT_MAX_WALL_TIME`.
 - The effective wall_time is `min(user's --wtime, get_max_wall_time())`, set at job creation (`jobs.c:808-813`).
 
 ### Parse duration format (`parse_time`, runtime_limit.c)
@@ -342,10 +347,10 @@ The positive `wall_time` means the job can now run for its full limit again.
 
 | Command | Sign change | Effect |
 |---------|-------------|--------|
-| `ts -c <id>` (cont) | `-` → `+` | Resume immediately, clear cooldown |
-| `ts -p <id>` (pause) | `-` → `+` then... | Convert timeout-pause to user-pause (if timeout was waiting) |
-| `ts --requeue <id>` | `+` → `-` | Requeue a running/paused job: pause it, move to queue tail, set cooldown |
-| `ts --add-wtime <id> 1h` | sign preserved | Add or reduce wall_time (root only) |
+| `localtasker -c <id>` (cont) | `-` → `+` | Resume immediately, clear cooldown |
+| `localtasker -p <id>` (pause) | `-` → `+` then... | Convert timeout-pause to user-pause (if timeout was waiting) |
+| `localtasker --requeue <id>` | `+` → `-` | Requeue a running/paused job: pause it, move to queue tail, set cooldown |
+| `localtasker --add-wtime <id> 1h` | sign preserved | Add or reduce wall_time (root only) |
 
 ### Ordering consistency (`movebottom_DB`)
 
@@ -377,10 +382,10 @@ server_main()
   │           ├─ PAUSE + PID alive                   → PAUSE (frozen, waiting for cont)
   │           └─ else                                → destroy_job() (discard)
   ├─ 9. s_update_slots_usage()            # recalc busy_slots from alive RUNNING jobs
-  ├─10. cgroups_restore_all_cpu_bind()    # scan /sys/fs/cgroup/ for TASK_SPOOLER_* dirs
+  ├─10. cgroups_restore_all_cpu_bind()    # scan /sys/fs/cgroup/ for LOCALTASKER_* dirs
   │   └─ for each cgroup dir:
   │       ├─ PID dead              → remove orphan cgroup
-  │       ├─ no matching ts job    → remove orphan cgroup (let kernel clean up)
+  │       ├─ no matching localtasker job    → remove orphan cgroup (let kernel clean up)
   │       ├─ RUNNING/PAUSE + alive → cpu_bind_claim() + cgroups_set_cpuset()
   │       └─ other states ignore   → (cgroup shouldn't exist)
   │
@@ -430,7 +435,7 @@ client: run_parent() → waitpid() → c_end_of_job()
   │   → recv ENDJOB_OK
   │
   └─ run --on-finish callback (user context)
-      return errorlevel to ts exit code
+      return errorlevel to localtasker exit code
 ```
 
 ### 4. What survives vs. what is lost
@@ -459,7 +464,7 @@ s_add_job(job)
   │
   ├─ state == PAUSE:
   │   │  → keep PAUSE, set pause_time if 0
-  │   └─ (cgroup is still frozen, waiting for `ts -c <id>`)
+  │   └─ (cgroup is still frozen, waiting for `localtasker -c <id>`)
   │
   └─ else → destroy_job()
 ```
@@ -490,7 +495,7 @@ job would be resurrected. This also affects `remove_connection()`, which also ca
 `s_delete_job()`.
 
 **Fix** (jobs.c): `s_delete_job()` now calls `delete_DB(jobid, "Jobs")` before
-`destroy_job()`, matching the behavior of `s_remove_job()` (the `ts -r` path).
+`destroy_job()`, matching the behavior of `s_remove_job()` (the `localtasker -r` path).
 
 **Orphan QUEUED auto-cleanup** — After server restart, QUEUED jobs are restored with
 `client_socket = 0` waiting for client RECONNECT. If no client reconnects within 30
@@ -551,7 +556,7 @@ The `cpu-only` branch focuses on CPU binding and cgroups refinements, plus job h
 - **Synchronization** — `defrag_in_progress` flag (checked by server before touching CPU bind state) + `defrag_mutex` (held by defrag thread only). Server never blocks on the mutex.
 - **`gen_topology.py`** — multi-strategy output with `MAX_GROUPS_PER_NODE`, skips trivial/duplicate topologies
 - **`cpu_owner[]`** tracks real job IDs throughout allocation and defrag
-- **Job health check** — `s_check_running_health()` runs every 10s in the server loop. Detects stuck RUNNING jobs (output empty + no child processes, ≥5 min) and transitions to `ABNORMAL` state, freeing slots. Does not freeze cgroup — `ts -k` works normally.
+- **Job health check** — `s_check_running_health()` runs every 10s in the server loop. Detects stuck RUNNING jobs (output empty + no child processes, ≥5 min) and transitions to `ABNORMAL` state, freeing slots. Does not freeze cgroup — `localtasker -k` works normally.
 - **Dead PID cleanup** — `s_update_slots_usage()` auto-detects dead PIDs among RUNNING/PAUSE/ABNORMAL jobs and moves them to finished.
 - **PAUSE restore on restart** — `s_add_job()` restores paused jobs from DB (`pause_time > 0` → PAUSE), with PID liveness check to avoid zombies.
 

@@ -1,6 +1,6 @@
-# Changelog
+# LocalTasker Changelog
 
-All notable changes to task-spooler-PLUS.
+All notable changes to LocalTasker.
 
 ## [v2.8.0] — 2026-Q3
 
@@ -25,6 +25,10 @@ All notable changes to task-spooler-PLUS.
   `SELECT ... ORDER BY order_id` matches the runtime queue after restart.
 
 ### Changed
+- **Removed `-E` (separate stderr)** — the option never worked (it required an
+  argument, so `ts -E cmd` failed and no `.e` file was ever written). stderr is
+  always merged into the job's output file/pipe. `-E` is now reported as an
+  unknown option.
 - **State label "timeout" → "requeue"** — PAUSE jobs with negative wall_time
   (timeout-wait) are now displayed as `requeue` in `ts -l` output, reflecting
   that they will be automatically retried after the cooldown.
@@ -50,6 +54,50 @@ All notable changes to task-spooler-PLUS.
 - **`s_cont_job()` DB wall_time sync** — when retry fails due to insufficient
   slots, the negative wall_time is now also written to the DB via
   `update_field_int64()`.
+
+### Fixed
+- **`-N` accepts zero/negative slots from the client** — a job with fewer than
+  one slot satisfies every `busy + n > max` comparison and silently bypasses
+  the per-user slot quota. `-N <n>` with `n < 1` is now rejected client-side
+  (`Error: -N requires a positive number of slots (got 0).`, exit 1). The
+  server-side `normalize_num_slots()` is kept as a safety net for old clients.
+- **`-c` dumped raw gzip bytes for `-z` jobs** — `-c` now detects the gzip
+  magic (`1f 8b`) on regular files and pipes the file through `gzip -dc`
+  (fork+exec, no new link dependency). If `gzip` is missing the raw file is
+  shown with a warning. `-t` keeps the old raw behaviour and prints a hint.
+- **`-M tab -J <id>` ignored `-J`** — the TAB branch now looks the job up
+  (active, then finished) and prints a single row; a missing id prints nothing.
+- **State name mismatch: `finished` vs `failed`** — `exit != 0` jobs were
+  `failed` in `-l`/`-M tab` but `finished` in `-s`/`-i`/`-M json`. The
+  user-facing name is now produced by `jstate2string_user()` /
+  `jstate2string_user_ex()` (jobs.c) and used by all four commands.
+  `ANSWER_STATE` carries the extra "failed" flag next to the unchanged
+  `enum Jobstate`, so `-s` needs no second round-trip. JSON state strings lost
+  their `-l` padding (`"running "` → `"running"`).
+- **Zero exit status on error paths** — `-F <unknown jobid>`,
+  `--getenv <unset var>` and `--requeue <job that is not running/paused>` now
+  exit non-zero. `-F` reports `Error: job N not finished or not running.` so the
+  client can recognise the failure without a new message type.
+- **`--setenv` never reached the job environment** — the server remembers the
+  names set by `--setenv` and ships `NAME=VALUE\n` lines with `RUNJOB`; the
+  client merges them with `setenv()` before forking the job.
+- **`--on-finish {output}` was always empty** — `command_line.rt_output` was
+  only filled when `on_finish_cmd` happened to be set inside `run_parent()`;
+  it is now stored unconditionally from the output filename.
+- **`-N 0` warning also printed to stdout** — removed the duplicate `printf`
+  in `s_newjob()`; only the `.error` warning remains for old clients.
+- **`s_get_env()`/`s_set_env()`/`s_unset_env()` could `error()` on a bad
+  request** — they now warn and return instead of aborting the whole server.
+
+### Protocol
+- **`PROTOCOL_VERSION` 732 → 733** — two additions, both backward compatible
+  for clients that only read the enum/flags: `RUNJOB` may be followed by
+  `NAME=VALUE\n` lines (byte count in `m.u.runjob.env_size`, `--setenv`
+  variables for the job) and `ANSWER_STATE` uses `m.u.state_info`, which keeps
+  `enum Jobstate` at offset 0 and appends a `failed` flag. `sizeof(struct Msg)`
+  is unchanged. A pre-733 client would desync on the trailing RUNJOB bytes, so
+  the version check must reject it — client and server must be from the same
+  build.
 
 ## [v2.7.0] — 2026-Q3
 

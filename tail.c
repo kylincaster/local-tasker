@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -16,6 +16,8 @@
 
 #include <sys/time.h> /* Dep de main.h */
 
+#include <sys/wait.h>
+
 #include "main.h"
 #include "tail.h"
 #include "error.h"
@@ -24,6 +26,66 @@
 enum {
     BSIZE = 1024
 };
+
+/* `-z` jobs store a gzip stream in the output file, so `-c` used to dump raw
+ * compressed bytes. Detect the gzip magic and, for regular files only,
+ * delegate to the external `gzip -dc` (no zlib dependency). Returns 1 when the
+ * file was handled as gzip. */
+static int file_is_gzip(const char *fname) {
+    int fd;
+    unsigned char magic[2];
+    ssize_t res;
+    struct stat st;
+
+    if (stat(fname, &st) != 0 || !S_ISREG(st.st_mode))
+        return 0;
+
+    fd = open(fname, O_RDONLY);
+    if (fd == -1)
+        return 0;
+    res = read(fd, magic, sizeof(magic));
+    close(fd);
+
+    return res == (ssize_t)sizeof(magic) && magic[0] == 0x1f && magic[1] == 0x8b;
+}
+
+/* Returns 0 on success, 1 if the caller should fall back to the raw file
+ * (-1 on an error that was already reported and must not dump raw bytes). */
+static int cat_gzip(const char *fname) {
+    pid_t pid;
+    int status = 0;
+
+    fflush(stdout);
+    pid = fork();
+    if (pid == -1) {
+        fprintf(stderr, "Warning: cannot fork gzip for %s; showing the raw file\n", fname);
+        return 1;
+    }
+    if (pid == 0) {
+        /* Child: gzip -dc writes to our stdout */
+        execlp("gzip", "gzip", "-dc", fname, (char *)NULL);
+        _exit(127);
+    }
+
+    while (waitpid(pid, &status, 0) == -1) {
+        if (errno != EINTR) {
+            fprintf(stderr, "Warning: waitpid failed for gzip on %s\n", fname);
+            return -1;
+        }
+    }
+
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {
+        /* exec failed: nothing was written, so the raw dump is safe. */
+        fprintf(stderr, "Warning: gzip not found; showing the raw file %s\n", fname);
+        return 1;
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        /* Partial output may already be on stdout: do not append raw bytes. */
+        fprintf(stderr, "Warning: gzip -dc failed on %s (status %d)\n", fname, status);
+        return -1;
+    }
+    return 0;
+}
 
 static int min(int a, int b) {
     if (a < b)
@@ -116,6 +178,36 @@ int tail_file(const char *fname, int last_lines) {
 
     if (fd == -1)
         tail_error("Error: cannot open the output file");
+
+    /* `-z` output is a gzip stream. A plain seek/read would dump compressed
+     * bytes, so hand whole-file reads (`-c`) to gzip -dc. Tailing a live gzip
+     * stream is not meaningful (`-t` keeps its old behaviour on the raw
+     * bytes), and a non-regular file (a pipe) must keep the follow logic. */
+    if (last_lines < 0 && file_is_gzip(fname)) {
+        int gz;
+        close(fd);
+        gz = cat_gzip(fname);
+        if (gz > 0) {
+            /* gzip never ran: fall back to the raw bytes. */
+            fd = open(fname, O_RDONLY);
+        } else if (gz < 0) {
+            /* gzip ran but failed (most likely a still-growing stream of a
+             * running `-z` job). Partial plain text may already be on stdout,
+             * so do not append the compressed remainder. */
+            free((char *)fname);
+            return 1;
+        } else {
+            free((char *)fname);
+            return 0;
+        }
+        if (fd == -1)
+            tail_error("Error: cannot open the output file");
+    } else if (last_lines >= 0 && file_is_gzip(fname)) {
+        /* Tailing a compressed stream would print binary garbage. Keep the
+         * old raw behaviour (never crash) but say what is going on. */
+        fprintf(stderr, "Warning: the job output is gzip-compressed (-z); "
+                        "showing the raw file. Use -c for the decompressed text.\n");
+    }
 
     if (last_lines >= 0)
         seek_at_last_lines(fd, last_lines);

@@ -10,7 +10,7 @@
 #include "cgroups.h"
 #include "list.h"
 
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
 #include <pthread.h>
 #include <time.h>
 #include <errno.h>
@@ -39,7 +39,7 @@ static int cpu_bind_defrag_disabled;
 static int cpu_to_group[MAX_OS_CPU];  /* cpu→group 索引表 */
 vec_t cpu_allocs;                    /* 活跃 alloc 列表（供 defrag） */
 
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
 static pthread_mutex_t cgroup_io_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  cgroup_io_cond  = PTHREAD_COND_INITIALIZER;
 static int             cgroup_io_busy;
@@ -385,7 +385,7 @@ static int alloc_defrag_cmp(const void *a, const void *b)
     return pb->count - pa->count;
 }
 
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
 /* ---- sync defrag work (cpu_bind_defrag_run uses main-thread globals) ---- */
 struct defrag_work {
     int n;                    /* first quality>0 alloc index */
@@ -517,7 +517,7 @@ static void cpu_bind_defrag_run(struct defrag_work *work)
 
 static void io_cg_group_name(int jobid, pid_t pid, char *buf, size_t size)
 {
-    snprintf(buf, size, "TASK_SPOOLER_%d_%d", jobid, pid);
+    snprintf(buf, size, "LOCALTASKER_%d_%d", jobid, pid);
 }
 
 static int io_cg_write(const char *path, const char *fmt, ...)
@@ -720,12 +720,12 @@ static void *defrag_io_thread(void *arg)
     free(work);
     return NULL;
 }
-#endif /* TS_CPU_BIND */
+#endif /* LT_CPU_BIND */
 
 /* ---- sync defrag: kept for API backward compat, unused internally ---- */
 int cpu_bind_defrag(void)
 {
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
     int count = (int)vec_size(&cpu_allocs);
     if (count <= 0) return 0;
 
@@ -755,7 +755,7 @@ int cpu_bind_defrag(void)
 #endif
 }
 
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
 /* ================================================================
  *  Async defrag: computation in main thread, I/O in background thread
  * ================================================================ */
@@ -896,7 +896,7 @@ int cpu_bind_defrag_start(void)
     pthread_detach(thr);
     return 0;
 }
-#endif /* TS_CPU_BIND */
+#endif /* LT_CPU_BIND */
 
 /* ================================================================
  *  cpu_bind_parse_cpuset — 解析 "0-3,6,7-8" 格式为 int 数组

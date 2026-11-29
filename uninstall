@@ -1,4 +1,4 @@
 #!/bin/bash
 
-ts -K
+localtasker -K
 sudo make uninstall

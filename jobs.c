@@ -1,10 +1,9 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
 */
-#include <assert.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +23,7 @@
 #include "user.h"
 #include "vec.h"
 #include "jobs.h"
+#include "server.h"
 #include "sqlite.h"
 #include "runtime_limit.h"
 #include "cgroups.h"
@@ -31,9 +31,9 @@
 #include "list.h"
 #include "utils.h"
 #include "notify.h"
-#include "execute.h"
 #include "error.h"
-#ifdef TS_CPU_BIND
+#include "server_env.h"
+#ifdef LT_CPU_BIND
 #include "cpu_bind.h"
 #endif
 
@@ -100,7 +100,7 @@ void s_init_jobids(int i) {
     jobids = (actual > 0) ? actual : ((i > 0) ? i : 1000);
 }
 
-/* Runtime: set jobid from client (e.g. ts -S), simple write. */
+/* Runtime: set jobid from client (e.g. localtasker -S), simple write. */
 void s_set_jobids(int i) {
     jobids = i;
     set_jobids_DB(i);
@@ -166,7 +166,7 @@ int config_running(struct Job *p) {
     p->wall_time = i64abs(p->wall_time);
     update_field_int64("Jobs", p->jobid, "wall_time", p->wall_time);
     rerun_job_config(p);
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
     /* PAUSE -> RUNNING: re-allocate CPU binding if it was freed on pause.
        Only for jobs that already have a PID (was RUNNING before PAUSE),
        not for QUEUED jobs where allocation happens later in s_process_runjob_ok. */
@@ -211,11 +211,47 @@ struct Job *findjob(int jobid) {
 /* Relegate a job to "requeue" state: pause it, set negative wall_time (timeout
    cooldown), mark PAUSE. Used by both automatic timeout and --requeue command. */
 void s_relegate_job(struct Job *p) {
-    if (p->state == RUNNING)
+    int was_running = (p->state == RUNNING);
+    if (was_running)
         safe_pause_job(p);
     p->wall_time = -i64abs(p->wall_time) - 86400; // plus 24 hrs
     update_field_int64("Jobs", p->jobid, "wall_time", p->wall_time);
     p->state = PAUSE;
+    /* A RUNNING job is not part of user->queue; the moment it becomes PAUSE,
+     * next_run_job()'s per-user gate (`USER(uid)->queue == 0`) must see it.
+     * free_cores() already adjusted busy/jobs, so only queue is missing.
+     * A job that was already PAUSE is already counted: don't double-add. */
+    if (was_running && p->user != NULL)
+        p->user->queue++;
+}
+
+/* A dependency is satisfied only when it reached a terminal state
+ * (FINISHED / SKIPPED) or when it is gone entirely (purged from the finished
+ * list, removed, or never existed). Every other state — QUEUED, RUNNING,
+ * PAUSE, LOCKED, WAIT, DELINK, HOLDING_CLIENT, ABNORMAL — means "not done
+ * yet": pausing or requeueing a dependency must keep its dependents waiting.
+ * This is what makes `localtasker --pause A` / `localtasker --requeue A` stop `localtasker -D A ...`. */
+int job_dependency_satisfied(int jobid) {
+    struct Job *dep = get_job(jobid);
+    if (dep == NULL) return 1;
+    return (dep->state == FINISHED || dep->state == SKIPPED);
+}
+
+/* 1 means the wall-time limit has been exceeded. A limit <= 0 (unset or the
+ * negative "requeue cooldown" encoding) disables the check. The limit trips
+ * strictly after `wall` seconds of work; together with the one-second server
+ * scan this lets `--wtime 2s` stop a 10s job after ~3 seconds. The old
+ * unconditional "< 3 seconds" floor made `--wtime 1s`/`--wtime 2s` no-ops. */
+int job_exceeded_walltime(time_t work, int64_t wall) {
+    if (wall <= 0) return 0;
+    return work > wall;
+}
+
+/* A job always occupies at least one slot. `-N 0` (and negative values from
+ * older clients) would otherwise bypass the per-user slot quota, because a
+ * zero-slot job never satisfies the `busy + n > max` admission checks. */
+int normalize_num_slots(int requested) {
+    return requested > 0 ? requested : 1;
 }
 
 static int check_timeout(struct Job *p) {
@@ -224,18 +260,25 @@ static int check_timeout(struct Job *p) {
         return 0;
     }
 
-    time_t wall_time = i64abs(p->wall_time);
+    /* Pass wall_time with its sign: a negative value encodes the "requeue
+     * cooldown" and must never trip the timeout again (job_exceeded_walltime
+     * treats a non-positive limit as disabled). Only the log line shows the
+     * magnitude. */
     time_t work_time = get_work_time_by_job(p);
-    if (work_time <= wall_time || work_time < 3) {
+    if (!job_exceeded_walltime(work_time, p->wall_time)) {
         return 0;
     }
 
-    printf("Job[%d|pid:%d] is time-out %ld sec (limit %ld)\n", p->jobid, p->pid, work_time, wall_time);
+    printf("Job[%d|pid:%d] is time-out %ld sec (limit %ld)\n", p->jobid, p->pid, work_time, i64abs(p->wall_time));
     s_relegate_job(p);
     return 1; // time-out
 }
 
-static int s_check_timeout() {
+/* Scan RUNNING jobs and relegate every job past its wall-time. Only state is
+ * touched (-> PAUSE), so calling this repeatedly is safe: the next scan looks
+ * only at RUNNING jobs and will not pause the same job twice.
+ * Returns the number of jobs that timed out during this call. */
+static int s_check_timeout(void) {
     /* Collect timed-out jobs: iterate backwards so removals don't shift later indices */
     size_t n = vec_size(&active_jobs);
     vec_t timed_out;
@@ -250,7 +293,9 @@ static int s_check_timeout() {
         }
     }
 
-    /* Push timed-out jobs to the back */
+    /* Push timed-out jobs to the back. s_relegate_job() has already moved
+     * each of them from RUNNING to PAUSE and adjusted the owner's queue
+     * counter, so no extra accounting is needed here. */
     size_t tn = vec_size(&timed_out);
     for (size_t i = 0; i < tn; i++) {
         struct Job *p = (struct Job *)vec_get(&timed_out, i);
@@ -258,9 +303,21 @@ static int s_check_timeout() {
         movebottom_DB(p->jobid);
     }
 
-    int had_timeout = tn > 0;
+    int had_timeout = (int)tn;
     vec_destroy(&timed_out);
     return had_timeout;
+}
+
+/* Lightweight periodic wall-time scan for the server's one-second loop.
+ * Unlike s_update_slots_usage() it does not recompute per-user slot counters
+ * or reap dead PIDs; it only walks active_jobs and relegates timed-out RUNNING
+ * jobs. The caller is expected to follow with next_run_job() (server_loop does
+ * so on the very next line) so the freed slots are reused immediately.
+ * Without this scan, timeouts were only evaluated when a client happened to
+ * hit a path that runs s_update_slots_usage() (e.g. `localtasker -l`), so a job with
+ * nobody watching it ran to completion. */
+void s_check_timeouts_periodic(void) {
+    s_check_timeout();
 }
 
 /* Forward declaration */
@@ -273,7 +330,7 @@ static int count_child_pids(pid_t parent_pid);
      2) no child processes (only the shell waiting)
    Fulfilling any condition → HEALTH_ABNORMAL, free cores & CPU binding.
    Otherwise → HEALTH_NORMAL (skip on future checks).
-   Does NOT freeze cgroup — ts -k must keep working as usual. */
+   Does NOT freeze cgroup — localtasker -k must keep working as usual. */
 void s_check_running_health(void) {
     size_t n = vec_size(&active_jobs);
     for (size_t i = 0; i < n; i++) {
@@ -319,7 +376,7 @@ void s_check_running_health(void) {
             if (p->num_allocated != 0) {
                 free_cores(p);
             }
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
             /* Free CPU binding if allocated */
             if (p->cpu_alloc) {
                 cpu_bind_free((struct CpuAlloc *)p->cpu_alloc);
@@ -337,7 +394,7 @@ void s_check_running_health(void) {
 }
 
 int s_update_slots_usage() {
-    int timeout_flag = s_check_timeout();
+    int timeouts = s_check_timeout();
 
     /* Clean up dead jobs: backwards scan so removals are safe */
     {
@@ -346,6 +403,16 @@ int s_update_slots_usage() {
             struct Job *p = (struct Job *)vec_get(&active_jobs, i - 1);
             if ((p->state == RUNNING || p->state == PAUSE || p->state == ABNORMAL)
                 && p->pid > 0 && s_check_running_pid(p->pid) == 0) {
+                /* A short-lived child can exit before its client has sent
+                 * ENDJOB. If the owning client is still connected, leave the
+                 * job alone: the client (or disconnect cleanup) will finish it.
+                 * Without this check the reaper marks the job -1/SIGKILL, and
+                 * the later ENDJOB calls job_finished() on a removed job. */
+                if (server_has_client_for_job(p->jobid)) {
+                    printf("dead job %d (pid=%d, state=%s) has a live client -> deferred\n",
+                           p->jobid, p->pid, jstate2string(p->state));
+                    continue;
+                }
                 printf("dead job %d (pid=%d, state=%s) -> finished\n",
                        p->jobid, p->pid, jstate2string(p->state));
                 struct Result r = default_result();
@@ -379,7 +446,7 @@ int s_update_slots_usage() {
         printf("Error: invalid slots: %d vs %d\n", slots_usage, busy_slots);
         busy_slots = slots_usage;
     }
-    if (timeout_flag)
+    if (timeouts > 0)
         next_run_job();
     return slots_usage;
 }
@@ -659,23 +726,18 @@ int wake_hold_client() {
     return -1;
 }
 
-char const *jstate2string(enum Jobstate s) {
-    char const *jobstate;
-    switch (s) {
-    case QUEUED:         jobstate = "queued  "; break;
-    case RUNNING:        jobstate = "running "; break;
-    case FINISHED:       jobstate = "finished"; break;
-    case SKIPPED:
-    case HOLDING_CLIENT: jobstate = "skipped "; break;
+/* A finished job is "failed" when it exited non-zero, died by a signal, or
+ * carries a signal number. The enum keeps saying FINISHED; this is purely a
+ * presentation decision. */
+int job_result_failed(const struct Job *p) {
+    if (p == NULL || p->state != FINISHED)
+        return 0;
+    return p->result.errorlevel != 0 || p->result.signal != 0
+        || p->result.died_by_signal != 0;
+}
 
-    case WAIT:           jobstate = "wait    "; break;
-    case DELINK:         jobstate = "delink  "; break;
-    case LOCKED:         jobstate = "locked  "; break;
-    case ABNORMAL:       jobstate = "abnormal"; break;
-    case PAUSE:          jobstate = "pause   "; break;
-    default:             jobstate = "UNKNOWN ";
-    }
-    return jobstate;
+const char *jstate2string_user(const struct Job *p) {
+    return jstate2string_user_ex(p->state, job_result_failed(p));
 }
 
 /*
@@ -735,6 +797,19 @@ static int find_last_stored_jobid_finished() {
     return last_jobid;
 }
 
+/* Drop a half-created job after the client disappeared while sending its
+ * payload. It is still in active_jobs (newjobptr() pushes it), but must be
+ * removed without ever being dispatched. */
+static void discard_incomplete_newjob(struct Job *p) {
+    if (p == NULL) return;
+    int idx = findjob_idx(p->jobid);
+    if (idx >= 0) {
+        delete_DB(p->jobid, "Jobs");
+        vec_remove(&active_jobs, (size_t)idx);
+    }
+    destroy_job(p);
+}
+
 /* Returns job id or -1 on error */
 int s_newjob(int s, struct Msg *m, struct User *user) {
     s_update_slots_usage();
@@ -784,7 +859,17 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
     // save the user and record the number of waiting jobs
     p->user = user;
     p->client_socket = s;
-    p->num_slots = m->u.newjob.num_slots;
+    /* Normalise before any quota check, queue/busy accounting or DB insert:
+       a slot-less job would satisfy every `busy + n > max` comparison and thus
+       silently bypass the per-user limit. */
+    {
+        int requested = m->u.newjob.num_slots;
+        p->num_slots = normalize_num_slots(requested);
+        if (p->num_slots != requested) {
+            warning("Job %i requested %i slots; using %i (minimum 1)",
+                    p->jobid, requested, p->num_slots);
+        }
+    }
     p->no_cpu_binding = m->u.newjob.no_cpu_binding;
 
     /* Reject if job requests more slots than the user's max_slots limit.
@@ -829,9 +914,15 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
     p->dependency_errorlevel = 0;
     if (m->u.newjob.depend_on_size) {
         int *depend_on;
-        int foo;
+        int foo = 0;
         depend_on = recv_ints(s, &foo);
-        assert(p->depend_on_size == foo);
+        if (depend_on == NULL || foo != p->depend_on_size) {
+            warning("s_newjob: truncated dependency list for jobid %i (%i/%i)",
+                    p->jobid, foo, p->depend_on_size);
+            free(depend_on);
+            discard_incomplete_newjob(p);
+            return -1;
+        }
 
         /* Depend on the last queued job. */
         int idx = 0;
@@ -935,17 +1026,26 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
 
     /* load the command */
 
-    char *buff = malloc(m->u.newjob.command_size);
-    if (buff == 0) {
+    char *cmd = malloc(m->u.newjob.command_size > 0
+                           ? (size_t)m->u.newjob.command_size
+                           : 1);
+    if (cmd == 0) {
         error("Cannot allocate memory in s_newjob command_size (%i)",
               m->u.newjob.command_size);
     }
-    res = recv_bytes(s, buff, m->u.newjob.command_size);
-    if (res == -1) {
-        error("wrong bytes received");
+    res = recv_bytes(s, cmd, m->u.newjob.command_size);
+    if (res != m->u.newjob.command_size) {
+        /* The client vanished mid-request; never kill the server for that. */
+        warning("s_newjob: short read of command for jobid %i (%i/%i)",
+                p->jobid, res, m->u.newjob.command_size);
+        free(cmd);
+        discard_incomplete_newjob(p);
+        return -1;
     }
+    if (m->u.newjob.command_size == 0)
+        cmd[0] = '\0';
 
-    p->command = buff;
+    p->command = cmd;
     p->command_strip = m->u.newjob.command_size_strip;
 
     /* load the work dir */
@@ -958,8 +1058,12 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
                   m->u.newjob.path_size);
         }
         res = recv_bytes(s, ptr, m->u.newjob.path_size);
-        if (res == -1) {
-            error("wrong bytes received");
+        if (res != m->u.newjob.path_size) {
+            warning("s_newjob: short read of work dir for jobid %i (%i/%i)",
+                    p->jobid, res, m->u.newjob.path_size);
+            free(ptr);
+            discard_incomplete_newjob(p);
+            return -1;
         }
         p->work_dir = ptr;
     }
@@ -974,8 +1078,12 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
                   m->u.newjob.label_size);
         }
         res = recv_bytes(s, ptr, m->u.newjob.label_size);
-        if (res == -1) {
-            error("wrong bytes received");
+        if (res != m->u.newjob.label_size) {
+            warning("s_newjob: short read of label for jobid %i (%i/%i)",
+                    p->jobid, res, m->u.newjob.label_size);
+            free(ptr);
+            discard_incomplete_newjob(p);
+            return -1;
         }
         p->label = ptr;
     }
@@ -990,8 +1098,12 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
                   m->u.newjob.env_size);
         }
         res = recv_bytes(s, ptr, m->u.newjob.env_size);
-        if (res == -1) {
-            error("wrong bytes received");
+        if (res != m->u.newjob.env_size) {
+            warning("s_newjob: short read of environment for jobid %i (%i/%i)",
+                    p->jobid, res, m->u.newjob.env_size);
+            free(ptr);
+            discard_incomplete_newjob(p);
+            return -1;
         }
         pinfo_addinfo(&p->info, m->u.newjob.env_size + 100, "Environment:\n%s",
                       ptr);
@@ -1066,9 +1178,7 @@ int next_run_job(void) {
                     if (p->depend_on_size) {
                         int ready = 1;
                         for (int k = 0; k < p->depend_on_size; k++) {
-                            struct Job *dep = get_job(p->depend_on[k]);
-                            if (dep != NULL &&
-                                (dep->state == QUEUED || dep->state == RUNNING)) {
+                            if (!job_dependency_satisfied(p->depend_on[k])) {
                                 ready = 0;
                                 break;
                             }
@@ -1080,7 +1190,10 @@ int next_run_job(void) {
                     if (p->client_socket <= 0) continue;  /* no client connected */
 
                     if (free_slots < p->num_slots) continue;
-                    if (USER(uid)->max_slots - USER(uid)->busy < p->num_slots) continue;
+                    /* max_slots <= 0 means "unlimited" (root); a plain
+                     * subtraction would then reject every job. */
+                    if (USER(uid)->max_slots > 0 &&
+                        USER(uid)->max_slots - USER(uid)->busy < p->num_slots) continue;
 
                     USER(uid)->queue--;
                     s_mark_job_running(p->jobid);
@@ -1092,10 +1205,32 @@ int next_run_job(void) {
                 }
 
                 if (p->state == PAUSE && p->wall_time < 0) {
-                    if (i64abs(p->wall_time) <= get_cpu_time_by_pid(p->pid)) continue;
+                    /* A requeued job keeps its dependencies; it must not
+                     * resume ahead of them just because its cooldown ended. */
+                    if (p->depend_on_size) {
+                        int ready = 1;
+                        for (int k = 0; k < p->depend_on_size; k++) {
+                            if (!job_dependency_satisfied(p->depend_on[k])) {
+                                ready = 0;
+                                break;
+                            }
+                        }
+                        if (!ready) continue;
+                    }
+                    /* Cooldown gate: the process must have burned through
+                     * |wall_time| (= old limit + 24h) of CPU time before the
+                     * automatic retry. The condition used to be inverted, so a
+                     * timed-out job was re-dispatched on the very next scan
+                     * (adding 24h to the displayed limit while it kept
+                     * running), which made --wtime look like a no-op. */
+                    if (get_cpu_time_by_pid(p->pid) < i64abs(p->wall_time)) continue;
                     if (free_slots < p->num_slots) continue;
-                    if (USER(uid)->max_slots - USER(uid)->busy < p->num_slots) continue;
+                    if (USER(uid)->max_slots > 0 &&
+                        USER(uid)->max_slots - USER(uid)->busy < p->num_slots) continue;
 
+                    /* PAUSE -> RUNNING: mirror the QUEUED branch's queue--,
+                     * so the requeued job stops counting as queued. */
+                    if (USER(uid)->queue > 0) USER(uid)->queue--;
                     config_running(p);
                     s_send_runjob(p->client_socket, p->jobid);
                     last_uid = (uid + 1) % vec_size(&users_vec);
@@ -1117,7 +1252,7 @@ int next_run_job(void) {
 static int get_max_finished_jobs() {
     char *limit;
 
-    limit = getenv("TS_MAXFINISHED");
+    limit = getenv("LT_MAXFINISHED");
     if (limit == NULL) {
         return DEFAULT_MAXFINISHED;
     }
@@ -1146,7 +1281,7 @@ static void new_finished_job(struct Job *j) {
     }
     /* 无论 DB 插入是否成功，都清理 cgroup 和 CPU 绑定，避免资源泄漏 */
     cgroups_clean_job(j);
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
     if (j->cpu_alloc) {
         cpu_bind_free((struct CpuAlloc *)j->cpu_alloc);
         j->cpu_alloc = NULL;
@@ -1179,14 +1314,20 @@ int job_is_holding_client(int jobid) {
 
 /* job_finished from running to jobid */
 void job_finished(const struct Result *result, int jobid) {
+    /* Idempotent: a duplicate/late ENDJOB (or the disconnect cleanup racing
+     * with ENDJOB) must never abort the server. The guard has to be before
+     * free_cores(), otherwise the slots would be released twice. */
+    int idx = findjob_idx(jobid);
+    if (idx < 0) {
+        warning("job_finished: jobid %i already finished or removed", jobid);
+        return;
+    }
+
     if (busy_slots < 0) {
         error("Wrong state in the server. busy_slots = %i instead of greater "
               "than 0",
               busy_slots);
     }
-
-    int idx = findjob_idx(jobid);
-    if (idx < 0) error("on jobid %i finished, it doesn't exist", jobid);
 
     struct Job *p = (struct Job *)vec_get(&active_jobs, (size_t)idx);
 
@@ -1217,6 +1358,10 @@ void job_finished(const struct Result *result, int jobid) {
 
 
 static void s_add_job(struct Job *j) {
+    /* Jobs persisted by an older client may carry 0 slots; keep the in-memory
+       accounting (busy_slots, free_cores(), dispatch checks) consistent with
+       the minimum-one-slot rule enforced in s_newjob(). */
+    j->num_slots = normalize_num_slots(j->num_slots);
     if (j->state == RUNNING) {
         /* If pause_time > 0, the job was paused before restart — restore as PAUSE */
         if (j->info.pause_time > 0) {
@@ -1329,7 +1474,7 @@ void s_process_runjob_ok(int jobid, char *oname, int pid) {
     }
 
     p->pid = pid;
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
     /* allocate CPUs and create cpuset cgroup (before freezer) */
     if (cpu_bind_enabled() && !p->no_cpu_binding && p->num_allocated > 0) {
         p->cpu_alloc = cpu_bind_alloc_init(p->jobid, p->num_allocated);
@@ -1366,6 +1511,8 @@ void s_process_runjob_ok(int jobid, char *oname, int pid) {
 void s_send_runjob(int s, int jobid) {
     struct Msg m = default_msg();
     struct Job *p;
+    char *env;
+    int env_len = 0;
 
     p = findjob(jobid);
     if (p == 0) {
@@ -1381,9 +1528,20 @@ void s_send_runjob(int s, int jobid) {
      * the finished job list
      * (-nf?) . */
 
-    m.u.last_errorlevel = p->dependency_errorlevel;
+    m.u.runjob.last_errorlevel = p->dependency_errorlevel;
     m.jobid = jobid;
+
+    /* --setenv variables set on the server must reach the job environment.
+     * The command runs in the client, so ship them with the RUNJOB and let
+     * the client merge them into its own environment. */
+    env = s_format_job_env(&env_len);
+    m.u.runjob.env_size = env ? env_len : 0;
+
     send_msg(s, &m);
+    if (env) {
+        send_bytes(s, env, env_len);
+        free(env);
+    }
 }
 
 void s_send_last_id(int s) {
@@ -1483,7 +1641,7 @@ int s_remove_job(int s, int *jobid, struct User *client) {
         if (*jobid == -1)
             snprintf(buff, 255, "Last job is abnormal.\n");
         else
-            snprintf(buff, 255, "Abnormal job [%i] PID: %d by `%s` (use ts -k to kill).\n",
+            snprintf(buff, 255, "Abnormal job [%i] PID: %d by `%s` (use localtasker -k to kill).\n",
                      *jobid, p->pid, p->user->name);
         s_send_removejob_nok(s, buff);
         return 0;
@@ -1510,7 +1668,7 @@ int s_remove_job(int s, int *jobid, struct User *client) {
             pinfo_set_end_time(&p->info);
             free_cores(p);
             cgroups_clean_job(p);
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
             if (p->cpu_alloc) {
                 cpu_bind_free((struct CpuAlloc *)p->cpu_alloc);
                 p->cpu_alloc = NULL;
@@ -1560,7 +1718,7 @@ struct Job *get_job(int jobid) {
 int safe_pause_job(struct Job *p) {
     cgroups_freeze_job(p);
     free_cores(p);
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
     if (p->cpu_alloc) {
         cpu_bind_free((struct CpuAlloc *)p->cpu_alloc);
         p->cpu_alloc = NULL;
@@ -1690,13 +1848,19 @@ static void dump_job_struct(FILE *out, const struct Job *p) {
 void dump_jobs_struct(FILE *out) {
     size_t an = vec_size(&active_jobs);
     size_t fn = vec_size(&finished_jobs);
+    size_t total = an + fn;
+    size_t printed = 0;
+    size_t limit = max_jobs > 0 ? (size_t)max_jobs : 200;
 
     fprintf(out, "New_jobs\n");
 
-    for (size_t i = 0; i < an; i++)
+    for (size_t i = 0; i < an && printed < limit; i++, printed++)
         dump_job_struct(out, (const struct Job *)vec_get(&active_jobs, i));
-    for (size_t i = 0; i < fn; i++)
+    for (size_t i = 0; i < fn && printed < limit; i++, printed++)
         dump_job_struct(out, (const struct Job *)vec_get(&finished_jobs, i));
+
+    if (printed < total)
+        fprintf(out, "  ... omitted %zu jobs\n", total - printed);
 }
 
 void joblist_dump(int fd) {

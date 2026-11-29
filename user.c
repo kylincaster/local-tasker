@@ -23,7 +23,7 @@ char *logfile_path;
 
 const char *get_user_path() {
   char *str;
-  str = getenv("TS_USER_PATH");
+  str = getenv("LT_USER_PATH");
   if (str == NULL || strlen(str) == 0) {
     return DEFAULT_USER_PATH;
   } else {
@@ -46,7 +46,7 @@ int get_env(const char *env, int v0) {
 
 //按空格自动分割子串的函数
 const char *set_server_logfile() {
-  logfile_path = getenv("TS_LOGFILE_PATH");
+  logfile_path = getenv("LT_LOGFILE_PATH");
   if (logfile_path == NULL || strlen(logfile_path) == 0) {
     logfile_path = DEFAULT_LOG_PATH;
   }
@@ -130,17 +130,17 @@ void read_user_file(const char *path) {
   while ((read = getline(&line, &len, fp)) != -1) {
     if (line[0] == '#')
       continue;
-    if (strncmp("TS_SLOTS", line, 8) == 0) {
-      int res = sscanf(line, "TS_SLOTS = %d", &slots);
+    if (strncmp("LT_SLOTS", line, 8) == 0) {
+      int res = sscanf(line, "LT_SLOTS = %d", &slots);
       if (res == 1 && slots > 0) {
-        printf("TS_SLOTS = %d\n", slots);
+        printf("LT_SLOTS = %d\n", slots);
         s_set_max_slots(0, slots);
         continue;
       }
-    } /* else if (strncmp("TS_FIRST_JOBID", line, 14) == 0) {
-      int res = sscanf(line, "TS_FIRST_JOBID = %d", &slots);
+    } /* else if (strncmp("LT_FIRST_JOBID", line, 14) == 0) {
+      int res = sscanf(line, "LT_FIRST_JOBID = %d", &slots);
       if (res == 1 && slots > 0) {
-        printf("TS_FIRST_JOBID = %d\n", slots);
+        printf("LT_FIRST_JOBID = %d\n", slots);
         s_set_jobids(slots);
         continue;
       }

@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -83,6 +83,15 @@ void check_notify_list(int jobid) {
     n = n->next;
     if (tmp->jobid == jobid) {
       j = get_job(jobid);
+      if (j == NULL) {
+        /* The job disappeared from both active and finished lists (e.g. it
+         * was removed while somebody was waiting). Never dereference NULL:
+         * release the waiter with an error level and drop the notification. */
+        warning("check_notify_list: jobid %i no longer exists", jobid);
+        send_waitjob_ok(tmp->socket, -1);
+        s_remove_notification(tmp->socket);
+        continue;
+      }
       if (j->state == FINISHED || j->state == SKIPPED) {
         send_waitjob_ok(tmp->socket, j->result.errorlevel);
         s_remove_notification(tmp->socket);

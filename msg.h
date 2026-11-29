@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -9,7 +9,11 @@
 
 #include "jobs.h"
 
-enum { CMD_LEN = 500, PROTOCOL_VERSION = 732 };
+/* v733: RUNJOB may be followed by "NAME=VALUE\n" --setenv lines
+ *       (m.u.runjob.env_size); ANSWER_STATE carries m.u.state_info.failed.
+ *       A pre-733 client would desync on the trailing RUNJOB bytes, so it must
+ *       fail the version check instead. */
+enum { CMD_LEN = 500, PROTOCOL_VERSION = 733 };
 
 enum MsgTypes {
   KILL_SERVER,
@@ -105,6 +109,13 @@ struct Msg {
     struct Result result;
     int size;
     enum Jobstate state;
+    /* ANSWER_STATE payload. `state` stays first so that a client which only
+     * knows the old layout still reads the enum correctly at offset 0; the
+     * extra flag tells newer clients to render FINISHED as "failed". */
+    struct {
+      enum Jobstate state;
+      int failed;
+    } state_info;
     struct {
       int jobid1;
       int jobid2;
@@ -135,11 +146,20 @@ struct Msg {
     struct {
       pid_t pid;
     } reconnect;
+    /* RUNJOB payload. `last_errorlevel` stays first (offset 0) so old clients
+     * keep reading it correctly; env_size is the byte count of the
+     * "NAME=VALUE\n" lines that follow the message (--setenv variables the
+     * server wants the job environment to carry). It must be a struct member:
+     * a bare union member would alias last_errorlevel. */
+    struct {
+      int last_errorlevel;
+      int env_size;
+    } runjob;
   } u;
 };
 
 /* msg.c */
-void send_bytes(int fd, const char *data, int bytes);
+int send_bytes(int fd, const char *data, int bytes);
 int recv_bytes(int fd, char *data, int bytes);
 void send_msg(int fd, const struct Msg *m);
 int recv_msg(int fd, struct Msg *m);

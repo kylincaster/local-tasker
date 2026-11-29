@@ -68,11 +68,11 @@ static void test_init(void)
 
 static void test_init_disabled(void)
 {
-    TEST("init — TS_NO_CPU_BIND disables");
-    setenv("TS_NO_CPU_BIND", "1", 1);
+    TEST("init — LT_NO_CPU_BIND disables");
+    setenv("LT_NO_CPU_BIND", "1", 1);
     cpu_bind_init();
     ASSERT(cpu_bind_enabled() == 0, "should be disabled");
-    unsetenv("TS_NO_CPU_BIND");
+    unsetenv("LT_NO_CPU_BIND");
     PASS();
 }
 

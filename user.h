@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -31,7 +31,7 @@ extern vec_t users_vec;
 extern int server_uid;
 extern char *logfile_path;
 
-#define USER(ts) ((struct User *)vec_get(&users_vec, (size_t)(ts)))
+#define USER(idx) ((struct User *)vec_get(&users_vec, (size_t)(idx)))
 
 const char *get_kill_sh_path(void);
 void read_user_file(const char *path);

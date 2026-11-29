@@ -16,7 +16,7 @@ char sql[1024*16] = "";
 
 const char *get_sqlite_path() {
   char *str;
-  str = getenv("TS_SQLITE_PATH");
+  str = getenv("LT_SQLITE_PATH");
   if (str == NULL || strlen(str) == 0) {
     return DEFAULT_SQLITE_PATH;
   } else {

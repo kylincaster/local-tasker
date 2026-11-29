@@ -148,7 +148,7 @@ time_t get_monotonic_sec(void) {
 }
 
 time_t get_max_wall_time() {
-  const char* str = getenv("TS_MAX_WALL_TIME");
+  const char* str = getenv("LT_MAX_WALL_TIME");
   if (str == NULL || strlen(str) == 0) {
     ;
   } else {

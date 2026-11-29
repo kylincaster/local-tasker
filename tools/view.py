@@ -1,7 +1,7 @@
 import sqlite3
 import sys
 
-db_path = sys.argv[1] if len(sys.argv) > 1 else "task-spooler.db"
+db_path = sys.argv[1] if len(sys.argv) > 1 else "localtasker.db"
 
 conn = sqlite3.connect(db_path)
 cursor = conn.cursor()

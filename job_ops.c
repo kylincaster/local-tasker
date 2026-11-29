@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -24,15 +24,19 @@
 #include "error.h"
 #include "server_user.h"
 #include "cgroups.h"
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
 #include "cpu_bind.h"
 #endif
 #include "utils.h"
 
-static void send_state(int s, enum Jobstate state) {
+static void send_state(int s, struct Job *p) {
   struct Msg m = default_msg();
   m.type = ANSWER_STATE;
-  m.u.state = state;
+  /* Keep the bare enum in place for protocol compatibility and add whether
+   * the finished job actually failed, so `-s` can print "failed" instead of
+   * "finished" without a second round-trip. */
+  m.u.state_info.state = p->state;
+  m.u.state_info.failed = job_result_failed(p);
   send_msg(s, &m);
 }
 
@@ -54,7 +58,24 @@ static int add_job_to_json_array(struct Job *p, cJSON *jobs) {
        cJSON_AddItemToObject(job, key, field); } while(0)
 
   ADD_NUM("jobid",     p->jobid);
-  ADD_STR("state",     jstate2string(p->state));
+  {
+    /* The state names in jstate2string() are padded for the -l columns.
+     * JSON consumers want "running", not "running ". A copied string is
+     * required here: ADD_STR() creates a reference, and the buffer below is
+     * on the stack. */
+    const char *user_state = jstate2string_user(p);
+    char state_buf[16];
+    size_t stlen = strlen(user_state);
+    while (stlen > 0 && user_state[stlen - 1] == ' ')
+      stlen--;
+    if (stlen >= sizeof(state_buf))
+      stlen = sizeof(state_buf) - 1;
+    memcpy(state_buf, user_state, stlen);
+    state_buf[stlen] = '\0';
+    field = cJSON_CreateString(state_buf);
+    if (field == NULL) return 0;
+    cJSON_AddItemToObject(job, "state", field);
+  }
   ADD_STR("command",   p->command + p->command_strip);
   ADD_NUM("slots",     p->num_slots);
   if (p->user) {
@@ -88,7 +109,7 @@ static int add_job_to_json_array(struct Job *p, cJSON *jobs) {
   ADD_NUM("wall_time", i64abs(p->wall_time));
 
   /* CPU binding */
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
   if (p->cpu_alloc) {
     struct CpuAlloc *ca = (struct CpuAlloc *)p->cpu_alloc;
     char *cpus = cpu_bind_format_cpus(ca);
@@ -232,6 +253,20 @@ void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid) {
     cJSON_Delete(jobs);
     free(buffer);
   } else if (listFormat == TAB) {
+    if (jobid > 0) {
+      /* Single job lookup, mirroring the JSON branch above: active first,
+       * then finished. A job that does not exist produces no line at all,
+       * so the tab output stays machine-parseable (JSON prints "[]"). */
+      struct Job *p = findjob(jobid);
+      if (p == NULL)
+        p = find_finished_job(jobid);
+      if (p != NULL && p->state != HOLDING_CLIENT) {
+        buffer = joblist_line_plain(p);
+        send_list_line(s, buffer);
+        free(buffer);
+      }
+      return;
+    }
     for (size_t i = 0; i < an; i++) {
       struct Job *p = (struct Job *)vec_get(&active_jobs, i);
       if (p->state != HOLDING_CLIENT) {
@@ -323,8 +358,8 @@ void s_job_info(int s, int jobid) {
   write(s, p->command + p->command_strip, strlen(p->command + p->command_strip));
   fd_nprintf(s, 100, "\n");
   fd_nprintf(s, 100, "User: %s [%d]\n", p->user->name, p->user->uid);
-  fd_nprintf(s, 100, "State: %9s PID: %-6d%s\n", jstate2string(p->state), p->pid, status);
-#ifdef TS_CPU_BIND
+  fd_nprintf(s, 100, "State: %9s PID: %-6d%s\n", jstate2string_user(p), p->pid, status);
+#ifdef LT_CPU_BIND
   if (p->cpu_alloc) {
       struct CpuAlloc *ca = (struct CpuAlloc *)p->cpu_alloc;
       char *cpus = cpu_bind_format_cpus(ca);
@@ -451,7 +486,9 @@ void s_send_cmd(int s, int jobid) {
   }
 
   if (p == 0) {
-    snprintf(buff, 255, "[get_cmd] Job %i not finished or not running.\n", jobid);
+    /* Start with "Error:" so the client can map this to a non-zero exit
+     * status (GET_CMD has no dedicated error message type). */
+    snprintf(buff, 255, "Error: job %i not finished or not running.\n", jobid);
     send_list_line(s, buff);
     return;
   }
@@ -482,7 +519,7 @@ void s_send_state(int s, int jobid) {
     return;
   }
 
-  send_state(s, p->state);
+  send_state(s, p);
 }
 
 void s_send_output(int s, int jobid) {

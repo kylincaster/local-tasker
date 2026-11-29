@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# TS Guardian — 扫描指定用户的非系统进程，冻结运行超过阈值的未管理进程
+# LT Guardian — 扫描指定用户的非系统进程，冻结运行超过阈值的未管理进程
 #
 # "系统程序" = 可执行文件属主为 root (UID 0)
 # 被冻结的进程满足:
@@ -8,22 +8,22 @@
 #   2. 可执行文件属主非 root (非系统程序)
 #   3. 运行时间 > RUNTIME_HOURS 阈值
 #   4. 当前未被暂停 (State != T)
-#   5. 父 PID 不归 task-spooler 管理 (PPID=1 或 ts --find-by-pid 找不到)
+#   5. 父 PID 不归 localtasker 管理 (PPID=1 或 localtasker --find-by-pid 找不到)
 #   6. 尚未被记录到日志中 (去重)
 #
-# 用法: ts-guardian.sh [CONF_FILE]
+# 用法: lt-guardian.sh [CONF_FILE]
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CONF="${1:-$SCRIPT_DIR/ts-guardian.conf}"
+CONF="${1:-$SCRIPT_DIR/lt-guardian.conf}"
 
 # ============================================================
 # 默认值
 # ============================================================
 RUNTIME_HOURS=100
-LOG_DIR=/var/log/ts-guardian
-TS_BIN="ts"
+LOG_DIR=/var/log/lt-guardian
+LT_BIN="localtasker"
 declare -a MONITOR_USERS=()
 
 # ============================================================
@@ -49,7 +49,7 @@ read_conf() {
             USER)           MONITOR_USERS+=("$val") ;;
             RUNTIME_HOURS)  RUNTIME_HOURS="$val" ;;
             LOG_DIR)        LOG_DIR="$val" ;;
-            TS_BIN)         TS_BIN="$val" ;;
+            LT_BIN)         LT_BIN="$val" ;;
         esac
     done < "$CONF"
 
@@ -228,38 +228,38 @@ is_paused() {
 }
 
 # ============================================================
-# 检查 PID 是否被 task-spooler 管理
-# 使用 ts --find-by-pid <pid> 检查
-# 返回 0 表示被 ts 管理，返回 1 表示未被管理
+# 检查 PID 是否被 localtasker 管理
+# 使用 localtasker --find-by-pid <pid> 检查
+# 返回 0 表示被 localtasker 管理，返回 1 表示未被管理
 # ============================================================
-is_ts_managed() {
+is_lt_managed() {
     local pid=$1
-    local ts_cmd="${TS_BIN}"
+    local lt_cmd="${LT_BIN}"
 
-    if ! command -v "$ts_cmd" &>/dev/null; then
-        # ts 不可用，保守处理：认为不受管理
+    if ! command -v "$lt_cmd" &>/dev/null; then
+        # localtasker 不可用，保守处理：认为不受管理
         return 1
     fi
 
     local result
-    result=$("$ts_cmd" --find-by-pid "$pid" 2>/dev/null) || true
+    result=$("$lt_cmd" --find-by-pid "$pid" 2>/dev/null) || true
     if [[ "$result" =~ ^[0-9]+$ ]] && [[ "$result" -gt 0 ]]; then
-        return 0  # 找到 → 被 ts 管理
+        return 0  # 找到 → 被 localtasker 管理
     fi
     return 1  # 未找到 → 不受管理
 }
 
 # ============================================================
-# 检查父 PID 是否归 ts 管理
-# 条件: PPID != 1 且 ts --find-by-pid <PPID> 能找到
-# 返回 0 表示父进程归 ts 管理
+# 检查父 PID 是否归 localtasker 管理
+# 条件: PPID != 1 且 localtasker --find-by-pid <PPID> 能找到
+# 返回 0 表示父进程归 localtasker 管理
 # ============================================================
-ppid_is_ts_managed() {
+ppid_is_lt_managed() {
     local pid=$1
     local ppid
     ppid=$(get_ppid "$pid") || return 1
 
-    # PPID = 1 (init) → 肯定不受 ts 管理
+    # PPID = 1 (init) → 肯定不受 localtasker 管理
     if [[ "$ppid" == "1" ]]; then
         return 1
     fi
@@ -269,8 +269,8 @@ ppid_is_ts_managed() {
         return 1
     fi
 
-    # ts --find-by-pid <PPID> 检查
-    if is_ts_managed "$ppid"; then
+    # localtasker --find-by-pid <PPID> 检查
+    if is_lt_managed "$ppid"; then
         return 0
     fi
 
@@ -296,7 +296,7 @@ is_already_logged() {
 # ============================================================
 freeze_process() {
     local pid=$1
-    local cg_name="TS_GUARDIAN_${pid}"
+    local cg_name="LT_GUARDIAN_${pid}"
 
     if [[ $CGROUP_VER -eq 2 ]]; then
         # --- cgroup v2 ---
@@ -366,7 +366,7 @@ log_process() {
 }
 
 # ============================================================
-# 清理遗留的 TS_GUARDIAN cgroup 目录 (PID 已死 / 目录为空)
+# 清理遗留的 LT_GUARDIAN cgroup 目录 (PID 已死 / 目录为空)
 # ============================================================
 cleanup_guardian_cgroups() {
     local scan_dir
@@ -377,10 +377,10 @@ cleanup_guardian_cgroups() {
     fi
 
     local cleaned=0
-    for cg_dir in "$scan_dir"/TS_GUARDIAN_*; do
+    for cg_dir in "$scan_dir"/LT_GUARDIAN_*; do
         [[ -d "$cg_dir" ]] || continue
         local dirname="${cg_dir##*/}"
-        local pid="${dirname#TS_GUARDIAN_}"
+        local pid="${dirname#LT_GUARDIAN_}"
         [[ "$pid" =~ ^[0-9]+$ ]] || continue
 
         # PID 不存活 → 清理
@@ -445,9 +445,9 @@ scan_user() {
             continue
         fi
 
-        # 检查父 PID 是否归 ts 管理
-        if ppid_is_ts_managed "$pid"; then
-            echo "  SKIP PID=$pid: PPID is managed by ts"
+        # 检查父 PID 是否归 localtasker 管理
+        if ppid_is_lt_managed "$pid"; then
+            echo "  SKIP PID=$pid: PPID is managed by localtasker"
             continue
         fi
 
@@ -487,7 +487,7 @@ scan_user() {
 # main
 # ============================================================
 main() {
-    echo "=== TS Guardian $(date '+%Y-%m-%d %H:%M:%S') ==="
+    echo "=== LT Guardian $(date '+%Y-%m-%d %H:%M:%S') ==="
     echo "[CONF] $CONF"
 
     read_conf
@@ -498,7 +498,7 @@ main() {
         scan_user "$user"
     done
 
-    echo "=== TS Guardian finished ==="
+    echo "=== LT Guardian finished ==="
 }
 
 main "$@"

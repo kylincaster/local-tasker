@@ -225,7 +225,7 @@ static void cross_node_merge(int N, struct CpuAlloc *alloc)
 
 void cpu_bind_init(void)
 {
-    if (getenv("TS_NO_CPU_BIND")) {
+    if (getenv("LT_NO_CPU_BIND")) {
         cpu_bind_disabled = 1;
         return;
     }

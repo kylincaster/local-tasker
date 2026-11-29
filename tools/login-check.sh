@@ -1,13 +1,13 @@
 #!/bin/bash
 #
-# TS Guardian Login Check — 用户登录时检查是否有被冻结的未管理进程
+# LT Guardian Login Check — 用户登录时检查是否有被冻结的未管理进程
 #
 # 用法: 在 /etc/profile.d/ 或用户的 ~/.bashrc 中 source 此脚本
-#   source /path/to/task-spooler/tools/login-check.sh
+#   source /path/to/localtasker/tools/login-check.sh
 #
 # 如果存在日志文件，用户将看到警告信息。
 
-LOG_DIR="${TS_GUARDIAN_LOG_DIR:-/var/log/ts-guardian}"
+LOG_DIR="${LT_GUARDIAN_LOG_DIR:-/var/log/lt-guardian}"
 
 login_check() {
     local username="${USER:-$(whoami)}"
@@ -16,7 +16,7 @@ login_check() {
     if [[ -f "$logfile" ]]; then
         echo ""
         echo "╔══════════════════════════════════════════════════════════════╗"
-        echo "║  TS Guardian: 检测到以下非 ts 管理的长时间运行程序已被冻结 ║"
+        echo "║  LT Guardian: 以下非 localtasker 管理的长时间运行程序已冻结  ║"
         echo "║  如有疑问请联系管理员                                       ║"
         echo "╠══════════════════════════════════════════════════════════════╣"
         while IFS= read -r line; do

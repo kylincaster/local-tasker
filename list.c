@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -64,7 +64,7 @@ char *joblistdump_headers() {
 
   line = malloc(600);
   snprintf(line, 600,
-           "#!/bin/sh\n# - task spooler (ts) job dump\n"
+           "#!/bin/sh\n# - LocalTasker (localtasker) job dump\n"
            "# This file has been created because a SIGTERM killed\n"
            "# your queue server.\n"
            "# The finished commands are listed first.\n"
@@ -97,12 +97,10 @@ char *joblist_headers() {
 
 static int max(int a, int b) { return a > b ? a : b; }
 
+/* The user-facing state name lives in jobs.c so that -l, -s, -i and the JSON
+ * export all agree: a FINISHED job with a non-zero exit status is "failed". */
 static const char* jstate2string_result(const struct Job* p) {
-  if (p->result.errorlevel != 0 || p->result.signal != 0 || p->result.died_by_signal != 0) {
-    return "failed";
-  } else {
-    return jstate2string(p->state);
-  }
+  return jstate2string_user(p);
 }
 
 static const char *ofilename_shown(const struct Job *p) {
@@ -148,6 +146,57 @@ static const char *ofilename_shown(const struct Job *p) {
   return output_filename;
 }
 
+/* Build the dependency prefix into a bounded buffer. The dependency list comes
+ * from the client, so its length must never be trusted to fit in a fixed-size
+ * stack buffer. */
+static void format_dependstr(const struct Job *p, char *buf, size_t size,
+                             int with_amp) {
+  size_t pos;
+  int i;
+
+  if (size == 0)
+    return;
+
+  if (p->depend_on == NULL || p->depend_on_size <= 0) {
+    snprintf(buf, size, "%s", with_amp ? "[]&&" : "[]");
+    return;
+  }
+
+  pos = (size_t)snprintf(buf, size, "[");
+  if (pos >= size)
+    pos = size - 1;
+
+  for (i = 0; i < p->depend_on_size; i++) {
+    if (i > 0) {
+      if (pos + 2 >= size)
+        break;
+      buf[pos++] = ',';
+      buf[pos] = '\0';
+    }
+    if (pos + 8 >= size) {
+      snprintf(buf + pos, size - pos, "...");
+      pos = size - 1;
+      break;
+    }
+    if (p->depend_on[i] == -1) {
+      buf[pos++] = ' ';
+      buf[pos] = '\0';
+    } else {
+      int n = snprintf(buf + pos, size - pos, "%i", p->depend_on[i]);
+      if (n < 0)
+        break;
+      pos += (size_t)n;
+      if (pos >= size) {
+        pos = size - 1;
+        break;
+      }
+    }
+  }
+
+  if (size > 4 && pos < size - 4)
+    snprintf(buf + pos, size - pos, "%s", with_amp ? "]&& " : "]");
+}
+
 static char *print_noresult(const struct Job *p) {
   const char *jobstate;
   const char *output_filename;
@@ -189,24 +238,9 @@ static char *print_noresult(const struct Job *p) {
 
   if (p->label)
     maxlen += 3 + strlen(p->label);
-  if (p->depend_on_size) {
+  if (p->depend_on_size)
     maxlen += sizeof(dependstr);
-    int pos = 0;
-    if (p->depend_on[0] == -1)
-      pos += snprintf(&dependstr[pos], sizeof(dependstr), "[ ");
-    else
-      pos +=
-          snprintf(&dependstr[pos], sizeof(dependstr), "[%i", p->depend_on[0]);
-
-    for (int i = 1; i < p->depend_on_size; i++) {
-      if (p->depend_on[i] == -1)
-        pos += snprintf(&dependstr[pos], sizeof(dependstr), ", ");
-      else
-        pos += snprintf(&dependstr[pos], sizeof(dependstr), ",%i",
-                        p->depend_on[i]);
-    }
-    pos += snprintf(&dependstr[pos], sizeof(dependstr), "]");
-  }
+  format_dependstr(p, dependstr, sizeof(dependstr), 0);
 
   time_t t_real;
   time_repr_t r = {0, 's'};
@@ -279,24 +313,9 @@ static char *print_result(const struct Job *p) {
 
   if (p->label)
     maxlen += 3 + strlen(p->label);
-  if (p->depend_on_size) {
+  if (p->depend_on_size)
     maxlen += sizeof(dependstr);
-    int pos = 0;
-    if (p->depend_on[0] == -1)
-      pos += snprintf(&dependstr[pos], sizeof(dependstr), "[ ");
-    else
-      pos +=
-          snprintf(&dependstr[pos], sizeof(dependstr), "[%i", p->depend_on[0]);
-
-    for (int i = 1; i < p->depend_on_size; i++) {
-      if (p->depend_on[i] == -1)
-        pos += snprintf(&dependstr[pos], sizeof(dependstr), ", ");
-      else
-        pos += snprintf(&dependstr[pos], sizeof(dependstr), ",%i",
-                        p->depend_on[i]);
-    }
-    pos += snprintf(&dependstr[pos], sizeof(dependstr), "]&& ");
-  }
+  format_dependstr(p, dependstr, sizeof(dependstr), 1);
 
   line = (char *)malloc(maxlen);
   if (line == NULL)
@@ -337,7 +356,11 @@ static char *plainprint_noresult(const struct Job *p) {
   output_filename = ofilename_shown(p);
   char *uname = (p->user != NULL)
                     ? p->user->name : "???";
-  maxlen = 4 + 1 + 10 + 1 + 20 + 1 + 8 + 1 + 25 + 1 + strlen(p->command) + 20 +
+  const char *cmd = p->command != NULL ? p->command : "";
+  size_t cmdlen = strlen(cmd);
+  if (p->command_strip > 0 && (size_t)p->command_strip <= cmdlen)
+    cmd += p->command_strip;
+  maxlen = 4 + 1 + 10 + 1 + 20 + 1 + 8 + 1 + 25 + 1 + strlen(cmd) + 20 +
            strlen(uname) + 2; /* 20 is the margin for errors */
 
   char* label = "(..)";
@@ -346,24 +369,9 @@ static char *plainprint_noresult(const struct Job *p) {
   }
   maxlen += 3 + strlen(label);
 
-  if (p->depend_on_size) {
+  if (p->depend_on_size)
     maxlen += sizeof(dependstr);
-    int pos = 0;
-    if (p->depend_on[0] == -1)
-      pos += snprintf(&dependstr[pos], sizeof(dependstr), "[ ");
-    else
-      pos +=
-          snprintf(&dependstr[pos], sizeof(dependstr), "[%i", p->depend_on[0]);
-
-    for (int i = 1; i < p->depend_on_size; i++) {
-      if (p->depend_on[i] == -1)
-        pos += snprintf(&dependstr[pos], sizeof(dependstr), ", ");
-      else
-        pos += snprintf(&dependstr[pos], sizeof(dependstr), ",%i",
-                        p->depend_on[i]);
-    }
-    pos += snprintf(&dependstr[pos], sizeof(dependstr), "]&& ");
-  }
+  format_dependstr(p, dependstr, sizeof(dependstr), 1);
 
   line = (char *)malloc(maxlen);
   if (line == NULL)
@@ -391,8 +399,8 @@ static char *plainprint_noresult(const struct Job *p) {
     */
   
   snprintf(line, maxlen, "%i\t%s\t%d\t%s\t%s\t%i\t%.2f%s\t%s\t%s\t%s\n", 
-    p->jobid, jobstate, p->num_slots, USER(p->user)->name, label,
-    p->result.errorlevel, r.value, buf, p->command + p->command_strip,
+    p->jobid, jobstate, p->num_slots, uname, label,
+    p->result.errorlevel, r.value, buf, cmd,
     dependstr, output_filename);
 
   return line;
@@ -416,8 +424,14 @@ static char *plainprint_result(const struct Job *p) {
   jobstate = jstate2string_result(p);
   output_filename = ofilename_shown(p);
 
-  maxlen = 4 + 1 + 10 + 1 + 20 + 1 + 8 + 1 + 25 + 1 + strlen(p->command) +
-           30 + strlen(USER(p->user)->name); /* 30 is the margin for errors */
+  char *uname = (p->user != NULL) ? p->user->name : "???";
+  const char *cmd = p->command != NULL ? p->command : "";
+  size_t cmdlen = strlen(cmd);
+  if (p->command_strip > 0 && (size_t)p->command_strip <= cmdlen)
+    cmd += p->command_strip;
+
+  maxlen = 4 + 1 + 10 + 1 + 20 + 1 + 8 + 1 + 25 + 1 + strlen(cmd) +
+           30 + strlen(uname); /* 30 is the margin for errors */
 
   
   char* label = "(..)";
@@ -426,30 +440,17 @@ static char *plainprint_result(const struct Job *p) {
   }
   maxlen += 3 + strlen(label);
 
-  if (p->depend_on_size) {
+  if (p->depend_on_size)
     maxlen += sizeof(dependstr);
-    int pos = 0;
-    if (p->depend_on[0] == -1)
-      pos += snprintf(&dependstr[pos], sizeof(dependstr), "[ ");
-    else
-      pos += snprintf(&dependstr[pos], sizeof(dependstr), "[%i", p->depend_on[0]);
-
-    for (int i = 1; i < p->depend_on_size; i++) {
-      if (p->depend_on[i] == -1)
-        pos += snprintf(&dependstr[pos], sizeof(dependstr), ", ");
-      else
-        pos += snprintf(&dependstr[pos], sizeof(dependstr), ",%i", p->depend_on[i]);
-    }
-    pos += snprintf(&dependstr[pos], sizeof(dependstr), "]");
-  }
+  format_dependstr(p, dependstr, sizeof(dependstr), 0);
 
   line = (char *)malloc(maxlen);
   if (line == NULL)
     error("Malloc for %i failed.\n", maxlen);
 
   snprintf(line, maxlen, "%i\t%s\t%d\t%s\t%s\t%i\t%.2f%c\t%s\t%s\t%s\n", 
-    p->jobid, jobstate, p->num_slots, USER(p->user)->name, label,
-    p->result.errorlevel, r.value, r.unit, p->command + p->command_strip,
+    p->jobid, jobstate, p->num_slots, uname, label,
+    p->result.errorlevel, r.value, r.unit, cmd,
     dependstr, output_filename);
   return line;
 }

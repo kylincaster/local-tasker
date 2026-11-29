@@ -62,7 +62,7 @@ void              cpu_bind_free(struct CpuAlloc *alloc);
 /* 碎片整理：暂停 quality>0 的 job，重建分配，更新 cpuset，恢复 */
 int               cpu_bind_defrag();
 
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
 /* Async defrag API (thread-based) */
 int  cpu_bind_defrag_start(void);
 /* Wait for defrag I/O thread before doing cgroup filesystem writes */

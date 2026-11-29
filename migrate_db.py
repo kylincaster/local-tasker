@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Migrate old task-spooler SQLite DB to new format.
+Migrate old LocalTasker SQLite DB to new format.
 
 Differences (both Jobs and Finished tables):
   - user_ms/system_ms/real_ms (FLOAT, ms) → user_sec/system_sec/real_sec (INT, seconds)

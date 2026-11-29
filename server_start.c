@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -19,87 +19,18 @@
 
 #include "main.h"
 #include "server_start.h"
+#include "sockpath.h"
 #include "server.h"
 #include "error.h"
 #include "user.h"
 #include "runtime_limit.h"
 #include "sqlite.h"
 #include "version.h"
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
 #include "cpu_bind.h"
 #endif
 
-int server_socket;
-static char *socket_path;
-static int should_check_owner = 0;
-
 static int fork_server();
-
-void create_socket_path(char **path) {
-  char *tmpdir;
-  char userid[20] = "root";
-  int size;
-
-  /* As a priority, TS_SOCKET mandates over the path creation */
-  *path = getenv("TS_SOCKET");
-  if (*path != 0) {
-    /* We need this in our memory, for forks and future 'free'. */
-    size = strlen(*path) + 1;
-    *path = (char *)malloc(size);
-    strcpy(*path, getenv("TS_SOCKET"));
-
-    /* We don't want to check ownership of the socket here,
-     * as the user may have thought of some shared queue */
-    should_check_owner = 0;
-    return;
-  }
-
-  /* ... if the $TS_SOCKET doesn't exist ... */
-  /* Create the path */
-  tmpdir = getenv("TMPDIR");
-  if (tmpdir == NULL)
-    tmpdir = "/tmp";
-
-  /* Calculate the size */
-  size = strlen(tmpdir) + strlen("/socket-ts.") + strlen(userid) + 1;
-
-  /* Freed after preparing the socket address */
-  *path = (char *)malloc(size);
-
-  snprintf(*path, size, "%s/socket-ts.%s", tmpdir, userid);
-
-  should_check_owner = 1;
-}
-
-int try_connect(int s) {
-  struct sockaddr_un addr;
-  int res;
-
-  addr.sun_family = AF_UNIX;
-  strcpy(addr.sun_path, socket_path);
-
-  res = connect(s, (struct sockaddr *)&addr, sizeof(addr));
-
-  return res;
-}
-
-void c_check_daemon() {
-  int res;
-  server_socket = socket(AF_UNIX, SOCK_STREAM, 0);
-  if (server_socket == -1)
-    error("getting the server socket");
-
-  create_socket_path(&socket_path);
-
-  res = try_connect(server_socket);
-
-  /* Good connection */
-  if (res == 0) {
-    printf("Connected to the task-spooler server.\n");
-    exit(EXIT_SUCCESS);
-  } else {
-    error("Error: Failed to connect to the task-spooler server.\n");  }
-}
 
 static void try_check_ownership() {
   int res;
@@ -125,16 +56,16 @@ void wait_server_up(int fd) {
 }
 
 static void server_info() {
-  printf("Task Spooler v" TS_MAKE_STR(TS_VERSION) "  (PID %d)\n", getpid());
-#ifdef TS_CPU_BIND
+  printf("LocalTasker v" LT_MAKE_STR(LT_VERSION) "  (PID %d)\n", getpid());
+#ifdef LT_CPU_BIND
   printf("  CPU binding : %s\n", cpu_bind_enabled() ? "ON" : "OFF");
 #endif
-  printf("  Socket      : %s  [TS_SOCKET]\n", socket_path);
-  printf("  Users       : %s  [TS_USER_PATH]\n", get_user_path());
-  printf("  Log         : %s  [TS_LOGFILE_PATH]\n", set_server_logfile());
-  printf("  DB          : %s  [TS_SQLITE_PATH]\n", get_sqlite_path());
+  printf("  Socket      : %s  [LT_SOCKET]\n", socket_path);
+  printf("  Users       : %s  [LT_USER_PATH]\n", get_user_path());
+  printf("  Log         : %s  [LT_LOGFILE_PATH]\n", set_server_logfile());
+  printf("  DB          : %s  [LT_SQLITE_PATH]\n", get_sqlite_path());
   time_repr_t r = format_time(get_max_wall_time());
-  printf("  Max wall    : %.2f %c  [TS_MAX_WALL_TIME]\n", r.value, r.unit);
+  printf("  Max wall    : %.2f %c  [LT_MAX_WALL_TIME]\n", r.value, r.unit);
 }
 
 static void server_daemon() {
@@ -224,7 +155,7 @@ static int ensure_single_instance(void) {
         }
         fclose(fp);
         if (is_root) {
-          printf("Error: another instance of task-spooler server is already running (PID %d)\n", pid);
+          printf("Error: another instance of localtasker server is already running (PID %d)\n", pid);
           closedir(dir);
           return -1;
         }
@@ -376,25 +307,25 @@ int ensure_server_up(int daemonFlag) {
   /* Try starting the server */
   if (getuid() == root_UID) {
     if (!command_line.start_service && !daemonFlag) {
-      error("Server not running. Start it with 'ts --start-service'.");
+      error("Server not running. Start it with 'localtasker --start-service'.");
     }
     if (daemonFlag) {
       if (command_line.only_daemon) {
-        printf("Start task-spooler server in only-daemon mode\n");
+        printf("Start localtasker server in only-daemon mode\n");
         ensure_single_instance_kill(5);
       } else {
         if (ensure_single_instance() != 0) {
-          error("Error: another task-spooler server instance is already running.");
+          error("Error: another localtasker server instance is already running.");
         }
-        printf("Start task-spooler server as daemon\n");
+        printf("Start localtasker server as daemon\n");
       }
       server_daemon();
     } else {
-      printf("start task-spooler server\n");
+      printf("start localtasker server\n");
       notify_fd = fork_server();
     }
   } else {
-    printf("Running the Task-Spooler server as the ROOT user is the only "
+    printf("Running the LocalTasker server as the ROOT user is the only "
            "allowed option.\n");
   }
 

@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -64,7 +64,6 @@ struct CommandLine {
   enum Request request;
   int need_server;
   int store_output;
-  int stderr_apart;
   int should_go_background;
   int should_keep_finished;
   int gzip;
@@ -123,5 +122,6 @@ extern int client_uid;
 /* main.c */
 struct Msg default_msg(void);
 struct Result default_result(void);
+void default_command_line(void);
 
 #endif /* MAIN_H */

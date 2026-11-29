@@ -13,13 +13,13 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
 #include "cpu_bind.h"
 #endif
 
 /* ---- path constants ---- */
 
-#define SPOOL_PATTERN           "TASK_SPOOLER_%d_%d"
+#define SPOOL_PATTERN           "LOCALTASKER_%d_%d"
 
 #ifdef CGROUP_V2
 
@@ -98,14 +98,14 @@ void cgroups_v2_init(void) {
 
     char line[256];
     int has_cpu = 0;
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
     int has_cpuset = 0;
 #endif
     if (fgets(line, sizeof(line), fp)) {
         if (strstr(line, "cpu")) {
             has_cpu = 1;
         }
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
         if (strstr(line, "cpuset")) {
             has_cpuset = 1;
         }
@@ -140,7 +140,7 @@ void cgroups_v2_init(void) {
         }
     }
 
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
     if (!has_cpuset) {
         error("cgroup v2: 'cpuset' controller not found in %s. "
               "CPU binding requires it.",
@@ -377,7 +377,7 @@ static void cgroups_v2_clean_dir(const char *spool_dir) {
     while ((ent = readdir(dir)) != NULL) {
         int jobid;
         pid_t pid;
-        if (sscanf(ent->d_name, "TASK_SPOOLER_%d_%d", &jobid, &pid) != 2) {
+        if (sscanf(ent->d_name, "LOCALTASKER_%d_%d", &jobid, &pid) != 2) {
             continue;
         }
         if (s_check_running_pid(pid) == 0) {
@@ -438,7 +438,7 @@ void cgroups_v1_init(void) {
               CGROUP_V1_FREEZE_DIR);
     }
 
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
     /* cpuset controller: required for CPU binding */
     if (stat("/sys/fs/cgroup/cpuset", &st) != 0 || !S_ISDIR(st.st_mode)) {
         error("cgroup v1: '/sys/fs/cgroup/cpuset' not found — "
@@ -699,7 +699,7 @@ static void cgroups_v1_clean_dir(const char *spool_dir, cleanup_func_t cleanup_f
         int jobid;
         pid_t pid;
 
-        if (sscanf(ent->d_name, "TASK_SPOOLER_%d_%d", &jobid, &pid) != 2) {
+        if (sscanf(ent->d_name, "LOCALTASKER_%d_%d", &jobid, &pid) != 2) {
             continue;
         }
         if (s_check_running_pid(pid) == 0) {
@@ -711,7 +711,7 @@ static void cgroups_v1_clean_dir(const char *spool_dir, cleanup_func_t cleanup_f
     closedir(dir);
 }
 
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
 static int cgroups_v1_cleanup_cpuset(const char *group) {
     char path[512];
     snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s", group);
@@ -729,7 +729,7 @@ static int cgroups_v1_cleanup_cpuset(const char *group) {
     fprintf(stderr, "Failed to remove cpuset cgroup %s after 100 retries\n", path);
     return -1;
 }
-#endif /* TS_CPU_BIND */
+#endif /* LT_CPU_BIND */
 
 #endif /* CGROUP_V2 */
 
@@ -746,7 +746,7 @@ int cgroups_is_frozen(const struct Job *p) {
 }
 
 int cgroups_freeze_job(const struct Job *p) {
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
     cgroup_io_wait_if_busy();
 #endif
 #ifdef CGROUP_V2
@@ -762,7 +762,7 @@ int cgroups_freeze_job(const struct Job *p) {
 }
 
 int cgroups_thaw_job(const struct Job *p) {
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
     cgroup_io_wait_if_busy();
 #endif
 #ifdef CGROUP_V2
@@ -814,7 +814,7 @@ void cgroups_clean_job(const struct Job *p) {
     printf("clear cgroups: %s\n", group);
     cgroups_v1_cleanup_cpu(group);
     cgroups_v1_cleanup_freeze(group);
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
     cgroups_v1_cleanup_cpuset(group);
 #endif
 #endif
@@ -839,10 +839,10 @@ int cgroups_freeze_ok(int jobid, pid_t pid) {
 
 /* ================================================================
  *  cgroups_set_cpuset — 将 cpu_bind 分配结果写入 cgroup cpuset
- *  v1: /sys/fs/cgroup/cpuset/TASK_SPOOLER_<jobid>_<pid>/cpuset.cpus
- *  v2: /sys/fs/cgroup/TASK_SPOOLER_<jobid>_<pid>/cpuset.cpus (统一层级)
+ *  v1: /sys/fs/cgroup/cpuset/LOCALTASKER_<jobid>_<pid>/cpuset.cpus
+ *  v2: /sys/fs/cgroup/LOCALTASKER_<jobid>_<pid>/cpuset.cpus (统一层级)
  * ================================================================ */
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
 void cgroups_set_cpuset(int jobid, pid_t pid, const void *valloc)
 {
     cgroup_io_wait_if_busy();
@@ -974,11 +974,11 @@ static void cgroup_remove_orphan(const char *scan_dir, const char *group)
 /* 重启恢复：扫描 cgroup 目录重建 cpu_bind 状态
  *
  * 流程：
- *   1. 扫描 cgroups 下的 TASK_SPOOLER_<jobid>_<pid> 目录
+ *   1. 扫描 cgroups 下的 LOCALTASKER_<jobid>_<pid> 目录
  *   2. 对每个目录：
  *      a. pid 不存活 → 清理残留 cgroup
- *      b. pid 存活但 ts 无此 job → 孤儿，删 cgroup，让系统自由调度
- *      c. pid 存活且 ts 有此 job → 恢复 alloc
+ *      b. pid 存活但 localtasker 无此 job → 孤儿，删 cgroup，让系统自由调度
+ *      c. pid 存活且 localtasker 有此 job → 恢复 alloc
  *   3. 遍历 active_jobs，对有 alloc 的 job 统一写 cpuset.cpus（确保一致）
  */
 void cgroups_restore_all_cpu_bind(void)
@@ -1003,14 +1003,14 @@ void cgroups_restore_all_cpu_bind(void)
         int jobid;
         pid_t pid;
 
-        if (sscanf(ent->d_name, "TASK_SPOOLER_%d_%d", &jobid, &pid) != 2)
+        if (sscanf(ent->d_name, "LOCALTASKER_%d_%d", &jobid, &pid) != 2)
             continue;
         if (pid <= 0) continue;
 
         /* 检查 pid 是否存活 */
         int pid_alive = (kill(pid, 0) == 0 || errno == EPERM);
 
-        /* 查找 ts 中是否有该 job */
+        /* 查找 localtasker 中是否有该 job */
         struct Job *p = findjob(jobid);
 
         if (!pid_alive) {
@@ -1020,13 +1020,13 @@ void cgroups_restore_all_cpu_bind(void)
             cgroup_remove_orphan(scan_dir, ent->d_name);
 
         } else if (!p) {
-            /* pid 存活但 ts 不管理此 job → 孤儿，删 cgroup 让系统接管 */
-            printf("[RESTORE] orphan cgroup %s (no ts job %d), releasing PID %d\n",
+            /* pid 存活但 localtasker 不管理此 job → 孤儿，删 cgroup 让系统接管 */
+            printf("[RESTORE] orphan cgroup %s (no localtasker job %d), releasing PID %d\n",
                    ent->d_name, jobid, pid);
             cgroup_remove_orphan(scan_dir, ent->d_name);
 
         } else if (p->state == RUNNING || p->state == PAUSE) {
-            /* ts 管理的活跃 job → 恢复 alloc */
+            /* localtasker 管理的活跃 job → 恢复 alloc */
             char path[512];
             const char *content;
 
@@ -1071,4 +1071,4 @@ void cgroups_restore_all_cpu_bind(void)
         cgroups_set_cpuset(p->jobid, p->pid, p->cpu_alloc);
     }
 }
-#endif /* TS_CPU_BIND */
+#endif /* LT_CPU_BIND */

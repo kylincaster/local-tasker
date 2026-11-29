@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -17,7 +17,7 @@
 
 #include "main.h"
 #include "client.h"
-#include "server_start.h"
+#include "sockpath.h"
 #include "error.h"
 #include "utils.h"
 #include "env.h"
@@ -185,6 +185,13 @@ int c_wait_server_commands() {
       send_msg(server_socket, &r);
       res = recv_msg(server_socket, &m);
       if (res == sizeof(m) && m.type == RECONNECT_OK) continue;
+      if (res == sizeof(m) && m.type == ERROR_INFO) {
+        /* The server no longer knows this job (already finished or removed).
+         * There is nothing to run locally, so stop reconnecting forever. */
+        warning("The server no longer has job %i; giving up",
+                command_line.jobid);
+        return EXITCODE_UNKNOWN_ERROR;
+      }
       /* Reconnect failed, try again */
       continue;
     }
@@ -193,9 +200,28 @@ int c_wait_server_commands() {
     if (m.type == RUNJOB) {
       struct Result result = default_result();
       result.skipped = 0;
+
+      /* The server may ship --setenv variables with the job. The command is
+       * executed here, so merge them into our environment before forking. */
+      if (m.u.runjob.env_size > 0) {
+        char *env = (char *)malloc(m.u.runjob.env_size + 1);
+        if (env == NULL) {
+          error("Cannot allocate %i bytes for the job environment",
+                m.u.runjob.env_size);
+        }
+        if (recv_bytes(server_socket, env, m.u.runjob.env_size)
+            != m.u.runjob.env_size) {
+          /* Skipping the data would desynchronise the stream: bail out. */
+          error("Error receiving the job environment from the server");
+        }
+        env[m.u.runjob.env_size] = '\0';
+        apply_server_env(env);
+        free(env);
+      }
+
       /* These will send RUNJOB_OK */
       if (command_line.depend_on_size && command_line.require_elevel &&
-          m.u.last_errorlevel != 0) {
+          m.u.runjob.last_errorlevel != 0) {
         result.errorlevel = -1;
         result.user_sec = 0;
         result.system_sec = 0;
@@ -209,7 +235,10 @@ int c_wait_server_commands() {
 
       /* Try to receive ENDJOB_OK — if server crashed, reconnect */
       res = recv_msg(server_socket, &m);
-      if (res != sizeof(m) || m.type != ENDJOB_OK) {
+      {
+        int got_endjob_ok = (res == sizeof(m) && m.type == ENDJOB_OK);
+
+        if (!got_endjob_ok) {
           while (1) {
               reconnect_to_server();
 
@@ -220,16 +249,31 @@ int c_wait_server_commands() {
               send_msg(server_socket, &r);
 
               res = recv_msg(server_socket, &m);
-              if (res != sizeof(m) || m.type != RECONNECT_OK) continue;
+              if (res != sizeof(m)) continue;
+              if (m.type == ERROR_INFO) {
+                  /* Job already finished server-side (e.g. cleaned up by the
+                   * dead-PID reaper). Keep the real local result instead of
+                   * reconnecting in a storm. */
+                  warning("Server reports job %i already finished; using "
+                          "the local result", command_line.jobid);
+                  break;
+              }
+              if (m.type != RECONNECT_OK) continue;
 
               c_end_of_job(&result);
               res = recv_msg(server_socket, &m);
-              if (res == sizeof(m) && m.type == ENDJOB_OK) break;
+              if (res == sizeof(m) && m.type == ENDJOB_OK) {
+                  got_endjob_ok = 1;
+                  break;
+              }
+              if (res == sizeof(m) && m.type == ERROR_INFO)
+                  break;
           }
-      }
+        }
 
-      /* Store timing info from ENDJOB_OK */
-      if (res == sizeof(m)) {
+        /* Store timing info only from a real ENDJOB_OK — never from
+         * ERROR_INFO, whose union contents are unrelated. */
+        if (got_endjob_ok) {
           command_line.rt_real_sec = m.u.finish_info.real_sec;
           command_line.rt_user_sec = m.u.finish_info.user_sec;
           command_line.rt_system_sec = m.u.finish_info.system_sec;
@@ -238,6 +282,7 @@ int c_wait_server_commands() {
           command_line.rt_enqueue_time = m.u.finish_info.enqueue_time;
           command_line.rt_end_time = m.u.finish_info.end_time;
           command_line.rt_num_slots = m.u.finish_info.num_slots;
+        }
       }
 
       /* Run per-job on-finish callback (user context) */
@@ -323,7 +368,7 @@ void c_check_version() {
   int res;
 
   m.type = GET_VERSION;
-  /* Double send, so an old ts will answer for sure at least once */
+  /* Double send, so an old localtasker will answer for sure at least once */
   send_msg(server_socket, &m);
   send_msg(server_socket, &m);
 
@@ -544,11 +589,11 @@ void c_shutdown_server() {
 
   struct Msg m = default_msg();
   if (client_uid != 0) {
-    printf("Only the root can shutdown the task-spooler server\n");
+    printf("Only the root can shutdown the localtasker server\n");
     return;
   }
   char buf[10];
-  printf("Do you want to kill the task-spooler server? (Yes/no) ");
+  printf("Do you want to kill the localtasker server? (Yes/no) ");
   scanf("%3s", buf);
   if (strcmp(buf, "Yes") != 0) {
     return;
@@ -564,7 +609,7 @@ void c_clear_finished() {
   struct Msg m = default_msg();
   if (client_uid == 0) {
     char buf[10];
-    printf("Do you want to clear all the finished jobs on the task-spooler "
+    printf("Do you want to clear all the finished jobs on the localtasker "
            "server? (Yes/no) ");
     scanf("%3s", buf);
     if (strcmp(buf, "Yes") != 0) {
@@ -653,14 +698,14 @@ void c_cont_job(int jobid) {
 }
 
 
-void c_requeue_job(int jobid) {
+int c_requeue_job(int jobid) {
   struct Msg m = default_msg();
+  /* The server answers with a LIST_LINE in both cases: a success line
+   * ("Job [N] requeued") or an error line starting with "Error:". */
   m.type = REQUEUE_JOB;
   m.jobid = jobid;
   send_msg(server_socket, &m);
-  if (wait_server_lines_and_check("Error") == 0) {
-    c_wait_server_lines();
-  }
+  return wait_server_lines_and_check("Error") ? 1 : 0;
 }
 
 
@@ -955,9 +1000,16 @@ void c_get_state() {
   if (res != sizeof(m))
     error("Error in get_state - line size");
   switch (m.type) {
-  case ANSWER_STATE:
-    printf("%s\n", jstate2string(m.u.state));
+  case ANSWER_STATE: {
+    /* Single value, not a column: don't leak the -l padding ("running "). */
+    const char *st = jstate2string_user_ex(m.u.state_info.state,
+                                           m.u.state_info.failed);
+    size_t n = strlen(st);
+    while (n > 0 && st[n - 1] == ' ')
+      n--;
+    printf("%.*s\n", (int)n, st);
     return;
+  }
     /* WILL NOT GO FURTHER */
   case LIST_LINE: /* Only ONE line accepted */
     string = (char *)malloc(m.u.size);
@@ -1107,7 +1159,7 @@ void c_add_wtime() {
 
 }
 
-void c_show_cmd() {
+int c_show_cmd() {
   struct Msg m = default_msg();
   int res;
   char *string = 0;
@@ -1129,12 +1181,17 @@ void c_show_cmd() {
     if (res != m.u.size)
       error("Error in show_cmd - line size");
 
+    /* The server answers with either the command or an error line starting
+     * with "Error:" (GET_CMD has no dedicated error message type). A missing
+     * job must not look like success. */
     printf("%s", string);
+    res = (strncmp(string, "Error:", 6) == 0) ? 1 : 0;
     free(string);
-    return;
+    return res;
   default:
     warning("Wrong internal message in show_cmd");
   }
+  return 1;
 }
 
 char *get_logdir() {
@@ -1184,7 +1241,7 @@ void c_set_logdir() {
   send_bytes(server_socket, command_line.label, m.u.size);
 }
 
-void c_get_env() {
+int c_get_env() {
   struct Msg m = default_msg();
   int res;
   char *string = 0;
@@ -1210,13 +1267,22 @@ void c_get_env() {
 
       printf("%s\n", string);
       free(string);
-    } else
+      return 0;
+    } else {
+      /* The server answers with a zero-length payload only when the variable
+       * is not set at all (an empty value still sends the 1-byte NUL), so a
+       * missing variable can be reported with a non-zero status instead of
+       * being indistinguishable from an empty one. */
       printf("\n");
+      fprintf(stderr, "Error: environment variable '%s' is not set.\n",
+              command_line.label);
+      return 1;
+    }
 
-    return;
   default:
     warning("Wrong internal message in get_env");
   }
+  return 1;
 }
 
 void c_set_env() {
@@ -1237,4 +1303,22 @@ void c_unset_env() {
   m.u.size = strlen(command_line.label) + 1;
   send_msg(server_socket, &m);
   send_bytes(server_socket, command_line.label, m.u.size);
+}
+
+void c_check_daemon() {
+  int res;
+  server_socket = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (server_socket == -1)
+    error("getting the server socket");
+
+  create_socket_path(&socket_path);
+
+  res = try_connect(server_socket);
+
+  /* Good connection */
+  if (res == 0) {
+    printf("Connected to the localtasker server.\n");
+    exit(EXIT_SUCCESS);
+  } else {
+    error("Error: Failed to connect to the localtasker server.\n");  }
 }

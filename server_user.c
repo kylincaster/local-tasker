@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -175,21 +175,21 @@ void s_lock_server(int s, struct User *u) {
     s_update_slots_usage();
     user_locker = USER(0);
     locker_time = get_monotonic_sec();
-    snprintf(buff, 255, "lock the task-spooler server by Root\n");
+    snprintf(buff, 255, "lock the localtasker server by Root\n");
   } else {
     if (user_locker == NULL) {
       user_locker = u;
       locker_time = get_monotonic_sec();
-      snprintf(buff, 255, "lock the task-spooler server by [%d] `%s`\n",
+      snprintf(buff, 255, "lock the localtasker server by [%d] `%s`\n",
                user_locker->uid, u->name);
     } else {
       if (user_locker == u) {
         snprintf(buff, 255,
-                 "The task-spooler server has already been locked by [%d] `%s`\n",
+                 "The localtasker server has already been locked by [%d] `%s`\n",
                  user_locker->uid, user_locker->name);
       } else {
         snprintf(buff, 255,
-                 "Error: the task-spooler server has already been locked by other user [%d] `%s`\n",
+                 "Error: the localtasker server has already been locked by other user [%d] `%s`\n",
                  user_locker->uid, user_locker->name);
       }
     }
@@ -199,19 +199,19 @@ void s_lock_server(int s, struct User *u) {
 
 void s_unlock_server(int s, struct User *u) {
   if (user_locker == NULL) {
-    snprintf(buff, 255, "The task-spooler server has already been unlocked\n");
+    snprintf(buff, 255, "The localtasker server has already been unlocked\n");
   } else {
     if (u->uid == 0) {
       user_locker = NULL;
-      snprintf(buff, 255, "Unlock the task-spooler server by Root\n");
+      snprintf(buff, 255, "Unlock the localtasker server by Root\n");
     } else {
       if (user_locker == u) {
         user_locker = NULL;
-        snprintf(buff, 255, "Unlock the task-spooler server by [%d] `%s`\n",
+        snprintf(buff, 255, "Unlock the localtasker server by [%d] `%s`\n",
                  u->uid, u->name);
       } else {
         snprintf(buff, 255,
-                 "Error: the task-spooler server locked by other user cannot be unlocked by [%d] `%s`\n",
+                 "Error: the localtasker server locked by other user cannot be unlocked by [%d] `%s`\n",
                  u->uid, u->name);
       }
     }
@@ -339,7 +339,9 @@ void s_cont_job(int s, int jobid, struct User *u) {
   } else {
     if (p->pid != 0 && (p->user == u || u->uid == 0)) {
       int num_slots = p->num_slots;
-      if (u->busy + num_slots <= u->max_slots &&
+      /* max_slots <= 0 means unlimited (root): a plain comparison would
+       * refuse to resume its jobs. */
+      if ((u->max_slots <= 0 || u->busy + num_slots <= u->max_slots) &&
           busy_slots + num_slots <= max_slots) {
         if (config_running(p))
           printf("Cannot set Job %i as RUNNING", p->jobid);

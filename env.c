@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -12,6 +12,7 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <stdlib.h>
+#include <string.h>
 #include "main.h"
 #include "env.h"
 #include "error.h"
@@ -52,6 +53,30 @@ static int fork_command(const char *command) {
     return p[0];
 }
 
+void apply_server_env(const char *env) {
+  char *copy;
+  char *line;
+  char *saveptr = NULL;
+
+  if (env == NULL)
+    return;
+
+  copy = strdup(env);
+  if (copy == NULL)
+    return;
+
+  for (line = strtok_r(copy, "\n", &saveptr); line != NULL;
+       line = strtok_r(NULL, "\n", &saveptr)) {
+    char *eq = strchr(line, '=');
+    if (eq == NULL || eq == line)
+      continue; /* accept only NAME=VALUE */
+    *eq = '\0';
+    setenv(line, eq + 1, 1);
+  }
+
+  free(copy);
+}
+
 char *get_environment() {
     char *ptr;
     char *command;
@@ -59,7 +84,7 @@ char *get_environment() {
     int bytes = 0;
     int alloc = 0;
 
-    command = getenv("TS_ENV");
+    command = getenv("LT_ENV");
     if (command == 0)
         return 0;
 
@@ -76,7 +101,7 @@ char *get_environment() {
         }
         res = read(readfd, ptr + bytes, 1000);
         if (res < 0)
-            error("Cannot read from the TS_ENV command (%s)", command);
+            error("Cannot read from the LT_ENV command (%s)", command);
         else if (res == 0)
             break;
         else

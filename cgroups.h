@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -24,7 +24,7 @@ void cgroups_v2_init(void);
 #endif
 void cgroups_v1_init(void);
 
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
 void cgroups_set_cpuset(int jobid, pid_t pid, const void *alloc);
 void cgroups_restore_all_cpu_bind(void);
 #endif

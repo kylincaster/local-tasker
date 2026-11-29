@@ -43,7 +43,7 @@ struct CpuAlloc {
 
 - `cpu_owner[MAX_OS_CPU]` — CPU→jobid 映射（0=空闲）
 - `cpu_to_group[MAX_OS_CPU]` — CPU→group 索引表（`cpu_bind_init` 中构建）
-- `cpu_bind_disabled` — `TS_NO_CPU_BIND` 环境变量禁用
+- `cpu_bind_disabled` — `LT_NO_CPU_BIND` 环境变量禁用
 - `cpu_allocs` — `vec_t` 全局活跃 alloc 列表（供 defrag 使用）
 
 ## 内部函数调用链
@@ -98,4 +98,4 @@ cd cpu_bind && make test
 - [ ] defrag 的质量排序和重分逻辑需要实际验证（目前只有空 vec 测试）
 - [ ] `cpu_bind_free` 中的 vec 扫描删除是 O(n)，数据量大时可优化
 - [ ] `cpu_bind_post_alloc` 的校验目前硬编码，可通过编译开关关闭
-- [ ] 与 ts 主项目的集成（`cpu_bind.c` 需要接入 server 的 job 生命周期）
+- [ ] 与 localtasker 主项目的集成（`cpu_bind.c` 需要接入 server 的 job 生命周期）

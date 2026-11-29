@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -50,7 +50,7 @@
 #include "server_start.h"
 #include "sqlite.h"
 #include "cgroups.h"
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
 #include "cpu_bind.h"
 #endif
 #include "signals.h"
@@ -80,6 +80,20 @@ static int nconnections;
 static char *path;
 static int max_descriptors;
 
+/* A job with a live client connection must only be finished by that client
+ * (ENDJOB) or by clean_after_client_disappeared(). Otherwise the dead-PID
+ * reaper in s_update_slots_usage() can finish a short-lived job whose child
+ * exited but whose client has not sent ENDJOB yet; the late ENDJOB would then
+ * finish the job a second time and kill the server. */
+int server_has_client_for_job(int jobid) {
+  int i;
+  for (i = 0; i < nconnections; i++) {
+    if (client_cs[i].hasjob && client_cs[i].jobid == jobid)
+      return 1;
+  }
+  return 0;
+}
+
 static void s_send_version(int s) {
   struct Msg m = default_msg();
 
@@ -97,14 +111,14 @@ static void sigterm_handler(int n) {
   int fd;
 
   /* Dump the job list if we should to */
-  dumpfilename = getenv("TS_SAVELIST");
+  dumpfilename = getenv("LT_SAVELIST");
   if (dumpfilename != NULL) {
     fd = open(dumpfilename, O_WRONLY | O_APPEND | O_CREAT, 0600);
     if (fd != -1) {
       joblist_dump(fd);
       close(fd);
     } else
-      warning("The TS_SAVELIST file \"%s\" cannot be opened", dumpfilename);
+      warning("The LT_SAVELIST file \"%s\" cannot be opened", dumpfilename);
   }
 
   /* path will be initialized for sure, before installing the handler */
@@ -115,7 +129,7 @@ static void sigterm_handler(int n) {
 static void set_default_maxslots() {
   char *str;
 
-  str = getenv("TS_SLOTS");
+  str = getenv("LT_SLOTS");
   if (str != NULL) {
     int slots;
     slots = abs(atoi(str));
@@ -151,7 +165,7 @@ static int get_max_descriptors() {
 
   max = MAXCONN;
 
-  str = getenv("TS_MAXCONN");
+  str = getenv("LT_MAXCONN");
   if (str != NULL) {
     int user_maxconn;
     user_maxconn = abs(atoi(str));
@@ -233,7 +247,7 @@ void server_main(int notify_fd, char *_path) {
   process_type = SERVER;
   max_descriptors = get_max_descriptors();
   /* Arbitrary limit, that will block the enqueuing, but should allow space
-   * for usual ts queries */
+   * for usual localtasker queries */
   max_jobs = max_descriptors - 5;
 
   path = _path;
@@ -278,6 +292,7 @@ void server_main(int notify_fd, char *_path) {
   install_sigterm_handler();
 
   set_default_maxslots();
+  error_file_banner(path);
 
   /* Cap each user's max_slots to the global max_slots at startup.
      Skip root (uid=0, unlimited). */
@@ -297,7 +312,7 @@ void server_main(int notify_fd, char *_path) {
 #else
   cgroups_v1_init();
 #endif
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
   cpu_bind_init();
   /* --no-bind 服务器级关闭 */
   if (command_line.no_cpu_binding)
@@ -324,19 +339,19 @@ void server_main(int notify_fd, char *_path) {
     error("Cannot open sqlite database");
   }
   init_jobs();
-  jobsort_flag = get_env("TS_SORTJOBS", 0);
+  jobsort_flag = get_env("LT_SORTJOBS", 0);
 
   /* Try to get stored counter from Global table */
   int stored = get_jobids_DB();
   if (stored > 0) {
       jobids = stored;
   } else {
-      s_init_jobids(get_env("TS_FIRST_JOBID", 1000));
+      s_init_jobids(get_env("LT_FIRST_JOBID", 1000));
   }
 
   s_read_sqlite();
   s_update_slots_usage();
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
   cgroups_restore_all_cpu_bind();
 #endif
   printf("Start main server loops...\n");
@@ -444,6 +459,19 @@ static void server_loop(int ls) {
                 s_cleanup_orphan_queued();
                 cleanup_done = 1;
             }
+        }
+    }
+
+    /* Wall-time enforcement must not depend on a client polling the server
+     * (s_update_slots_usage() is only reached from request handlers). Run a
+     * cheap scan once per select() timeout, i.e. every second, before
+     * dispatching so slots freed by a relegate are reused immediately. */
+    {
+        static time_t last_timeout_scan = 0;
+        time_t now = get_monotonic_sec();
+        if (now != last_timeout_scan) {
+            last_timeout_scan = now;
+            s_check_timeouts_periodic();
         }
     }
 
@@ -556,6 +584,13 @@ static enum Break client_read(int index) {
     clean_after_client_disappeared(s, index);
     return NOBREAK;
   } else if (res == 0) {
+    clean_after_client_disappeared(s, index);
+    return NOBREAK;
+  } else if (res != (int)sizeof(m)) {
+    /* Truncated message: the client died in the middle of a request. Never
+     * interpret a half-filled struct (its fields are not trustworthy). */
+    warning("client sent a truncated message (%i/%i bytes)",
+            res, (int)sizeof(m));
     clean_after_client_disappeared(s, index);
     return NOBREAK;
   }
@@ -676,14 +711,28 @@ static enum Break client_read(int index) {
   case RUNJOB_OK: {
     char *buffer = 0;
     if (m.u.output.store_output) {
+      int namesize = m.u.output.ofilename_size;
       /* Receive the output filename */
-      buffer = (char *)malloc(m.u.output.ofilename_size);
-      res = recv_bytes(s, buffer, m.u.output.ofilename_size);
-      if (res != m.u.output.ofilename_size)
-        error("Reading the ofilename");
+      buffer = (char *)malloc(namesize > 0 ? (size_t)namesize : 1);
+      if (buffer == NULL) {
+        warning("Cannot allocate the output filename buffer");
+        clean_after_client_disappeared(s, index);
+        return NOBREAK;
+      }
+      res = recv_bytes(s, buffer, namesize);
+      if (res != namesize) {
+        /* The client vanished mid-request: abandon this job instead of
+         * killing the whole server. */
+        warning("Reading the ofilename: short read (%i/%i)", res, namesize);
+        free(buffer);
+        clean_after_client_disappeared(s, index);
+        return NOBREAK;
+      }
     }
     if (m.u.output.pid > 0)
       s_process_runjob_ok(client_cs[index].jobid, buffer, m.u.output.pid);
+    else
+      free(buffer);
   } break;
   case KILL_ALL:
       s_kill_all_jobs(s, user);
@@ -789,40 +838,50 @@ static enum Break client_read(int index) {
         }
     }
     break;
-  case ENDJOB:
-    // printf("job_finished = %x, jobid = %d\n", &m.u.result, client_cs[index].jobid);
-    job_finished(&m.u.result, client_cs[index].jobid);
+  case ENDJOB: {
+    int jobid = client_cs[index].jobid;
+    struct Job *jp;
+    struct Msg resp = default_msg();
 
-    /* For the dependencies */
-    // printf("check_notify_list\n");
+    /* A duplicate or late ENDJOB (the job may already have been finished by
+     * the dead-PID reaper or by disconnect cleanup) must not call
+     * job_finished() a second time: that used to abort the whole server. */
+    jp = findjob(jobid);
+    if (client_cs[index].hasjob && jp != NULL
+        && jp->state != FINISHED && jp->state != SKIPPED) {
+        job_finished(&m.u.result, jobid);
 
-    check_notify_list(client_cs[index].jobid);
-
-    /* Send timing info back to the client for --on-finish */
-    {
-        struct Job *jp = get_job(client_cs[index].jobid);
-        struct Msg resp = default_msg();
-        resp.type = ENDJOB_OK;
-        resp.jobid = client_cs[index].jobid;
-        if (jp) {
-            resp.u.finish_info.real_sec = jp->result.real_sec;
-            resp.u.finish_info.user_sec = jp->result.user_sec;
-            resp.u.finish_info.system_sec = jp->result.system_sec;
-            resp.u.finish_info.pause_duration = jp->info.pause_duration;
-            resp.u.finish_info.start_time = jp->info.start_time;
-            resp.u.finish_info.enqueue_time = jp->info.enqueue_time;
-            resp.u.finish_info.end_time = jp->info.end_time;
-            resp.u.finish_info.num_slots = jp->num_slots;
-        }
-        send_msg(s, &resp);
+        /* For the dependencies */
+        check_notify_list(jobid);
+    } else {
+        warning("Ignoring duplicate or late ENDJOB for jobid %i", jobid);
     }
 
-    // printf("check_notify_list0\n");
+    /* Always answer, even for a duplicate: the client blocks on ENDJOB_OK and
+     * would otherwise reconnect in a loop. Only a real ENDJOB_OK carries
+     * finish_info; keep the remaining union fields zero otherwise. */
+    jp = get_job(jobid);
+    resp.type = ENDJOB_OK;
+    resp.jobid = jobid;
+    if (jp) {
+        resp.u.finish_info.real_sec = jp->result.real_sec;
+        resp.u.finish_info.user_sec = jp->result.user_sec;
+        resp.u.finish_info.system_sec = jp->result.system_sec;
+        resp.u.finish_info.pause_duration = jp->info.pause_duration;
+        resp.u.finish_info.start_time = jp->info.start_time;
+        resp.u.finish_info.enqueue_time = jp->info.enqueue_time;
+        resp.u.finish_info.end_time = jp->info.end_time;
+        resp.u.finish_info.num_slots = jp->num_slots;
+    }
+    send_msg(s, &resp);
+
     /* We don't want this connection to do anything
      * more related to the jobid, secially on remove_connection
      * when we receive the EOC. */
     client_cs[index].hasjob = 0;
+    client_cs[index].jobid = 0;
     break;
+  }
   case CLEAR_FINISHED:
     s_clear_finished(user);
     break;
@@ -843,7 +902,7 @@ static enum Break client_read(int index) {
           client_cs[i].hasjob = 0;
 
           /* We don't try to remove any notification related to
-           * 'i', because it will be for sure a ts client for a job */
+           * 'i', because it will be for sure a localtasker client for a job */
           remove_connection(i);
         }
       }
@@ -914,7 +973,7 @@ static enum Break client_read(int index) {
   }
   case BIND_OFF:
     if (user == USER(0)) {
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
         cpu_bind_set_disabled(1);
         printf("[BIND] CPU binding disabled by root\n");
 #endif
@@ -924,7 +983,7 @@ static enum Break client_read(int index) {
     break;
   case BIND_ON:
     if (user == USER(0)) {
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
         cpu_bind_set_disabled(0);
         printf("[BIND] CPU binding enabled by root\n");
 #endif
@@ -939,9 +998,17 @@ static enum Break client_read(int index) {
     s_get_logdir(s);
     break;
   case SET_LOGDIR: {
-    char *path = malloc(m.u.size);
-    recv_bytes(s, path, m.u.size);
-    s_set_logdir(path);
+    char *newlogdir = malloc(m.u.size > 0 ? (size_t)m.u.size : 1);
+    if (newlogdir == NULL) {
+      warning("Cannot allocate the logdir buffer");
+    } else {
+      res = recv_bytes(s, newlogdir, m.u.size);
+      if (m.u.size > 0 && res == m.u.size)
+        s_set_logdir(newlogdir);
+      else
+        warning("Reading the logdir: short read (%i/%i)", res, m.u.size);
+      free(newlogdir);
+    }
   }
     close(s);
     remove_connection(index);

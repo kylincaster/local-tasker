@@ -1,11 +1,11 @@
 #!/bin/bash
-# task-spooler manual regression test script
+# localtasker manual regression test script
 # Run with:  sudo ./manual_test.sh
-# Requires a running task-spooler server (auto-started if root).
+# Requires a running localtasker server (auto-started if root).
 # All tests use short sleep commands so the suite completes quickly.
 
 set -e
-TS=./ts
+LT=./localtasker
 PASS=0
 FAIL=0
 
@@ -21,163 +21,163 @@ check() {
     fi
 }
 
-echo "=== task-spooler manual test suite ==="
-echo "Server:  $TS"
+echo "=== localtasker manual test suite ==="
+echo "Server:  $LT"
 echo
 
 # ── 1. Server & basic operations ──────────────────────────
 echo "--- 1. Basic operations ---"
 
-check "show help"       $TS -h > /dev/null
-check "show version"    $TS -V > /dev/null
-check "check daemon"    $TS --check-daemon > /dev/null 2>&1 || true
-check "list jobs (empty)" [ "$($TS -l | wc -l)" -ge 1 ]
+check "show help"       $LT -h > /dev/null
+check "show version"    $LT -V > /dev/null
+check "check daemon"    $LT --check-daemon > /dev/null 2>&1 || true
+check "list jobs (empty)" [ "$($LT -l | wc -l)" -ge 1 ]
 
 # ── 2. Enqueue & list ─────────────────────────────────────
 echo "--- 2. Enqueue & list ---"
 
-ID1=$($TS sleep 2 2>&1 | tail -1 | grep -oP '\d+')
+ID1=$($LT sleep 2 2>&1 | tail -1 | grep -oP '\d+')
 check "enqueue job"     [ -n "$ID1" ]
 
-ID2=$($TS -L test_label sleep 1 2>&1 | tail -1 | grep -oP '\d+')
+ID2=$($LT -L test_label sleep 1 2>&1 | tail -1 | grep -oP '\d+')
 check "enqueue with -L" [ -n "$ID2" ]
 
-check "list jobs"       $TS -l | grep -q "$ID1"
+check "list jobs"       $LT -l | grep -q "$ID1"
 
-check "get label"       $TS --get-label "$ID2" 2>&1 | grep -q "test_label"
+check "get label"       $LT --get-label "$ID2" 2>&1 | grep -q "test_label"
 
-check "get state"       $TS -s "$ID1" | grep -qE '(queued|running|finished)'
+check "get state"       $LT -s "$ID1" | grep -qE '(queued|running|finished)'
 
 # ── 3. Info & output ──────────────────────────────────────
 echo "--- 3. Info & output ---"
 
-check "show job info"   $TS -i "$ID1" 2>&1 | grep -q "Command"
+check "show job info"   $LT -i "$ID1" 2>&1 | grep -q "Command"
 
-check "show output file" $TS -o "$ID1" | grep -q "ts_out"
+check "show output file" $LT -o "$ID1" | grep -q "lt_out"
 
-check "show PID"        $TS -p "$ID1" > /dev/null 2>&1 || true
+check "show PID"        $LT -p "$ID1" > /dev/null 2>&1 || true
 
-check "show full cmd"   $TS --full-cmd "$ID1" 2>&1 | grep -q "sleep"
+check "show full cmd"   $LT --full-cmd "$ID1" 2>&1 | grep -q "sleep"
 
 # ── 4. Wait ───────────────────────────────────────────────
 echo "--- 4. Wait for jobs ---"
 
-check "wait job"        $TS -w "$ID1" > /dev/null 2>&1
+check "wait job"        $LT -w "$ID1" > /dev/null 2>&1
 
 # ── 5. Enqueue with dependencies ──────────────────────────
 echo "--- 5. Dependencies ---"
 
-ID3=$($TS -d sleep 0.5 2>&1 | tail -1 | grep -oP '\d+')
+ID3=$($LT -d sleep 0.5 2>&1 | tail -1 | grep -oP '\d+')
 check "-d (after last)" [ -n "$ID3" ]
 
-ID4=$($TS -D "$ID3" sleep 0.5 2>&1 | tail -1 | grep -oP '\d+')
+ID4=$($LT -D "$ID3" sleep 0.5 2>&1 | tail -1 | grep -oP '\d+')
 check "-D <id>"         [ -n "$ID4" ]
 
-$TS -w "$ID4" > /dev/null 2>&1 || true
-check "dep chain done"  $TS -s "$ID4" 2>&1 | grep -q "finished"
+$LT -w "$ID4" > /dev/null 2>&1 || true
+check "dep chain done"  $LT -s "$ID4" 2>&1 | grep -q "finished"
 
 # ── 6. Priority & swap ────────────────────────────────────
 echo "--- 6. Priority & swap ---"
 
-ID5=$($TS sleep 5 2>&1 | tail -1 | grep -oP '\d+')
-ID6=$($TS sleep 5 2>&1 | tail -1 | grep -oP '\d+')
+ID5=$($LT sleep 5 2>&1 | tail -1 | grep -oP '\d+')
+ID6=$($LT sleep 5 2>&1 | tail -1 | grep -oP '\d+')
 
-check "urgent (-u)"     $TS -u "$ID6" > /dev/null 2>&1
+check "urgent (-u)"     $LT -u "$ID6" > /dev/null 2>&1
 
-check "swap (-U)"       $TS -U "$ID5"-"$ID6" > /dev/null 2>&1
+check "swap (-U)"       $LT -U "$ID5"-"$ID6" > /dev/null 2>&1
 
 # ── 7. Hold & continue ────────────────────────────────────
 echo "--- 7. Hold & continue ---"
 
-ID7=$($TS -N 1 sleep 1 2>&1 | tail -1 | grep -oP '\d+')
+ID7=$($LT -N 1 sleep 1 2>&1 | tail -1 | grep -oP '\d+')
 check "enqueue with -N" [ -n "$ID7" ]
 
-check "hold job"        $TS --pause "$ID7" > /dev/null 2>&1 || true
+check "hold job"        $LT --pause "$ID7" > /dev/null 2>&1 || true
 
-check "continue job"    $TS --cont "$ID7" > /dev/null 2>&1 || true
+check "continue job"    $LT --cont "$ID7" > /dev/null 2>&1 || true
 
-$TS -r "$ID5" > /dev/null 2>&1 || true
-$TS -r "$ID6" > /dev/null 2>&1 || true
-$TS -r "$ID7" > /dev/null 2>&1 || true
+$LT -r "$ID5" > /dev/null 2>&1 || true
+$LT -r "$ID6" > /dev/null 2>&1 || true
+$LT -r "$ID7" > /dev/null 2>&1 || true
 
 # ── 8. Count & last ID ────────────────────────────────────
 echo "--- 8. Count & last ID ---"
 
-check "count running"   $TS --count-running | grep -qE '^[0-9]+$'
+check "count running"   $LT --count-running | grep -qE '^[0-9]+$'
 
-check "last queue ID"   $TS --last-queue-id | grep -qE '^[0-9]+$'
+check "last queue ID"   $LT --last-queue-id | grep -qE '^[0-9]+$'
 
 # ── 9. Remove & kill ──────────────────────────────────────
 echo "--- 9. Remove & kill ---"
 
-ID8=$($TS sleep 30 2>&1 | tail -1 | grep -oP '\d+')
+ID8=$($LT sleep 30 2>&1 | tail -1 | grep -oP '\d+')
 check "enqueue for -r"  [ -n "$ID8" ]
-$TS -r "$ID8" > /dev/null 2>&1
-check "remove job"      $TS -s "$ID8" 2>&1 | grep -v "not in queue" > /dev/null 2>&1 || true
+$LT -r "$ID8" > /dev/null 2>&1
+check "remove job"      $LT -s "$ID8" 2>&1 | grep -v "not in queue" > /dev/null 2>&1 || true
 
-ID9=$($TS -f sleep 5 2>&1 | tail -1 | grep -oP '\d+')
+ID9=$($LT -f sleep 5 2>&1 | tail -1 | grep -oP '\d+')
 sleep 0.5
-$TS -k "$ID9" > /dev/null 2>&1 || true
+$LT -k "$ID9" > /dev/null 2>&1 || true
 check "kill job"        true  # best-effort, timing dependent
 
 # ── 10. Slots ─────────────────────────────────────────────
 echo "--- 10. Slots ---"
 
-check "set max slots"   $TS -S 4 > /dev/null 2>&1 || true
-check "get max slots"   $TS -S 2>&1 | grep -qE '[0-9]'
+check "set max slots"   $LT -S 4 > /dev/null 2>&1 || true
+check "get max slots"   $LT -S 2>&1 | grep -qE '[0-9]'
 
-$TS -S 1 > /dev/null 2>&1 || true  # reset
+$LT -S 1 > /dev/null 2>&1 || true  # reset
 
 # ── 11. Clear finished ───────────────────────────────────
 echo "--- 11. Clear finished ---"
 
-check "clear finished"  $TS -C > /dev/null 2>&1 || true
+check "clear finished"  $LT -C > /dev/null 2>&1 || true
 
 # ── 12. Serialize ─────────────────────────────────────────
 echo "--- 12. Serialize ---"
-check "list default"    $TS -M default > /dev/null
-check "list JSON"       $TS -M json > /dev/null
-check "list tab"        $TS -M tab   > /dev/null
+check "list default"    $LT -M default > /dev/null
+check "list JSON"       $LT -M json > /dev/null
+check "list tab"        $LT -M tab   > /dev/null
 
 # ── 13. Lock & unlock ─────────────────────────────────────
 echo "--- 13. Lock & unlock ---"
 
-check "lock server"     $TS --lock-ts > /dev/null 2>&1 || true
-check "unlock server"   $TS --unlock-ts > /dev/null 2>&1 || true
+check "lock server"     $LT --lock-lt > /dev/null 2>&1 || true
+check "unlock server"   $LT --unlock-lt > /dev/null 2>&1 || true
 
 # ── 14. Find by PID ───────────────────────────────────────
 echo "--- 14. Find by PID ---"
 
 # Submit a foreground job to get a known PID
-$TS -f sleep 3 &
+$LT -f sleep 3 &
 FPID=$!
 sleep 1
 # The foreground client forks; the actual job PID is the child
-check "find-by-pid"     $TS --find-by-pid $$ | grep -qE '^-?[0-9]+$'
+check "find-by-pid"     $LT --find-by-pid $$ | grep -qE '^-?[0-9]+$'
 wait $FPID 2>/dev/null || true
 
 # ── 15. Foreground & no-store ─────────────────────────────
 echo "--- 15. Foreground & no-store ---"
 
-check "-f (foreground)" $TS -f sleep 0.1 > /dev/null 2>&1
+check "-f (foreground)" $LT -f sleep 0.1 > /dev/null 2>&1
 
-ID10=$($TS -n sleep 0.1 2>&1 | tail -1 | grep -oP '\d+')
+ID10=$($LT -n sleep 0.1 2>&1 | tail -1 | grep -oP '\d+')
 check "-n (no store)"   [ -n "$ID10" ]
 
-# ── 16. Stderr apart ──────────────────────────────────────
-echo "--- 16. Stderr apart ---"
+# ── 16. Removed -E option ─────────────────────────────────
+echo "--- 16. Removed -E option ---"
 
-ID11=$($TS -E sh -c 'echo stdout; echo stderr >&2' 2>&1 | tail -1 | grep -oP '\d+')
-check "-E (stderr apart)" [ -n "$ID11" ]
+$LT -E true > /dev/null 2>&1
+check "-E rejected (rc != 0)" [ $? -ne 0 ]
 
 # ── 17. Cat / tail ────────────────────────────────────────
 echo "--- 17. Cat / tail ---"
 
 # Submit a quick job and tail it
-ID12=$($TS -L tailtest sh -c 'echo line1; echo line2; echo line3' 2>&1 | tail -1 | grep -oP '\d+')
-$TS -w "$ID12" > /dev/null 2>&1
-check "cat output"      $TS -c "$ID12" 2>&1 | grep -q "line1"
-check "tail output"     $TS -t "$ID12" 2>&1 | grep -q "line3"
+ID12=$($LT -L tailtest sh -c 'echo line1; echo line2; echo line3' 2>&1 | tail -1 | grep -oP '\d+')
+$LT -w "$ID12" > /dev/null 2>&1
+check "cat output"      $LT -c "$ID12" 2>&1 | grep -q "line1"
+check "tail output"     $LT -t "$ID12" 2>&1 | grep -q "line3"
 
 # ── Summary ───────────────────────────────────────────────
 echo

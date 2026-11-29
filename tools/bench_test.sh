@@ -8,6 +8,6 @@ for ((i=1; i<=COUNT; i++)); do
 
     echo "[$i/$COUNT] N=$N Y=$Y"
 
-    task-spooler -N "$N" mpirun -np "$N" ../tools/mpi_pi "$Y"
+    localtasker -N "$N" mpirun -np "$N" ../tools/mpi_pi "$Y"
     sleep 0.1
 done

@@ -1,6 +1,6 @@
 # CPU 绑定分配器规格
 
-> 独立 `.c` 文件，review 通过后合并到 ts。
+> 独立 `.c` 文件，review 通过后合并到 localtasker。
 
 ---
 
@@ -93,7 +93,7 @@ int cpu_bind_disabled;
 ### 5.1 `cpu_bind_init(void)`
 
 ```
-if getenv("TS_NO_CPU_BIND"): cpu_bind_disabled = 1; return
+if getenv("LT_NO_CPU_BIND"): cpu_bind_disabled = 1; return
 
 for i in 0..MAX_OS_CPU-1: cpu_owner[i] = 0
 

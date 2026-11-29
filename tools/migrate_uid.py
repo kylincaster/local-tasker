@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Migrate ts_UID column in task-spooler SQLite database.
+"""Migrate ts_UID column in localtasker SQLite database.
 
 The old format stored a user-list index (0=root, 1=first user, ...).
 The new format stores the Linux UID directly.
 
 Fill in the MAPPING dict below, then run:
-    python3 tools/migrate_uid.py task-spooler.db
+    python3 tools/migrate_uid.py localtasker.db
 """
 
 import sys
@@ -61,7 +61,7 @@ def migrate(db_path, mapping):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print(f"Usage:  python3 {sys.argv[0]} task-spooler.db")
+        print(f"Usage:  python3 {sys.argv[0]} localtasker.db")
         sys.exit(1)
     print(f"Database: {sys.argv[1]}")
     print(f"Mapping:  {MAPPING}\n")

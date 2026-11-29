@@ -1,151 +1,151 @@
 #!/bin/bash
 
 # Some simple tasks
-./ts -K
-./ts ls
-./ts -n ls > /dev/null
-./ts -f ls
-./ts -nf ls > /dev/null
-./ts ls
-./ts cat
-./ts -w
+./localtasker -K
+./localtasker ls
+./localtasker -n ls > /dev/null
+./localtasker -f ls
+./localtasker -nf ls > /dev/null
+./localtasker ls
+./localtasker cat
+./localtasker -w
 
-LINES=`./ts -l | grep finished | wc -l`
+LINES=`./localtasker -l | grep finished | wc -l`
 if [ $LINES -ne 5 ]; then
   echo "Error in simple tasks."
   exit 1
 fi
 
-./ts -K
+./localtasker -K
 
 # Check errorlevel 1
-./ts -f ls
+./localtasker -f ls
 if [ $? -ne 0 ]; then
   echo "Error in errorlevel 1."
   exit 1
 fi
 # Check errorlevel 2
-./ts -f patata
+./localtasker -f patata
 if [ $? -eq 0 ]; then
   echo "Error in errorlevel 2."
   exit 1
 fi
 # Check errorlevel 3
-./ts patata
+./localtasker patata
 if [ $? -ne 0 ]; then
   echo "Error in errorlevel 3."
   exit 1
 fi
 # Check errorlevel 4
-./ts ls
-./ts -w
+./localtasker ls
+./localtasker -w
 if [ $? -ne 0 ]; then
   echo "Error in errorlevel 4."
   exit 1
 fi
 # Check errorlevel 5
-./ts patata
-./ts -w
+./localtasker patata
+./localtasker -w
 if [ $? -eq 0 ]; then
   echo "Error in errorlevel 5."
   exit 1
 fi
-./ts -K
+./localtasker -K
 
 # Check urgency
-./ts sleep 1
-./ts ls
-./ts patata
-./ts -w
+./localtasker sleep 1
+./localtasker ls
+./localtasker patata
+./localtasker -w
 if [ $? -eq 0 ]; then
   echo "Error in urgency 1."
   exit 1
 fi
 
-./ts sleep 1
-./ts ls
-./ts patata
-./ts -u
-./ts -w
+./localtasker sleep 1
+./localtasker ls
+./localtasker patata
+./localtasker -u
+./localtasker -w
 if [ $? -ne 0 ]; then
   echo "Error in urgency 2."
   exit 1
 fi
 
-./ts -K
-./ts sleep 1
-./ts ls
-./ts patata
-./ts -u 2
-./ts -w
+./localtasker -K
+./localtasker sleep 1
+./localtasker ls
+./localtasker patata
+./localtasker -u 2
+./localtasker -w
 if [ $? -ne 0 ]; then
   echo "Error in urgency 3."
   exit 1
 fi
 
 # Test remove job
-./ts -K
-./ts sleep 1 &&
-./ts ls 1 &&
-./ts ls 2 &&
-./ts -r 1 &&
-./ts -r &&
-./ts sleep 1 &&
-./ts -n ls > /dev/null &&
-./ts -n ls 2 > /dev/null &&
-./ts -r &&
-./ts -w
+./localtasker -K
+./localtasker sleep 1 &&
+./localtasker ls 1 &&
+./localtasker ls 2 &&
+./localtasker -r 1 &&
+./localtasker -r &&
+./localtasker sleep 1 &&
+./localtasker -n ls > /dev/null &&
+./localtasker -n ls 2 > /dev/null &&
+./localtasker -r &&
+./localtasker -w
 if [ $? -ne 0 ]; then
   echo "Error in remove job."
   exit 1
 fi
 
-./ts -K
+./localtasker -K
 
 # Test not adding the job to finished.
-./ts ls
-./ts -w
-LINES=`./ts -l | grep finished | wc -l`
+./localtasker ls
+./localtasker -w
+LINES=`./localtasker -l | grep finished | wc -l`
 if [ $LINES -ne 1 ]; then
   echo "Error in not adding the job to finished."
   exit 1
 fi
 
-./ts -nf ls > /dev/null
-LINES=`./ts -l | grep finished | wc -l`
+./localtasker -nf ls > /dev/null
+LINES=`./localtasker -l | grep finished | wc -l`
 if [ $LINES -ne 1 ]; then
   echo "Error in not adding the job to finished."
   exit 1
 fi
 
-./ts -K
+./localtasker -K
 
 # Test clearing the finished jobs
-./ts ls
-./ts ls
-./ts ls
-./ts -nf ls > /dev/null
-./ts -C
+./localtasker ls
+./localtasker ls
+./localtasker ls
+./localtasker -nf ls > /dev/null
+./localtasker -C
 
-LINES=`./ts -l | wc -l`
+LINES=`./localtasker -l | wc -l`
 if [ $LINES -ne 1 ]; then
   echo "Error clearing the finished jobs."
   exit 1
 fi
 
-./ts -K
+./localtasker -K
 
 # Test clearing the finished jobs
 # We start the daemon
-./ts > /dev/null
-J1=`./ts sleep 1`
-J2=`./ts sleep 2`
-J3=`./ts sleep 3`
-./ts -U $J2-$J3
+./localtasker > /dev/null
+J1=`./localtasker sleep 1`
+J2=`./localtasker sleep 2`
+J3=`./localtasker sleep 3`
+./localtasker -U $J2-$J3
 
 if [ $? -ne 0 ]; then
   echo "Error clearing the finished jobs."
   exit 1
 fi
 
-./ts -K
+./localtasker -K

@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -77,7 +77,7 @@ struct Job {
   int client_socket;
   /* 0=HEALTH_UNCHECKED, 1=HEALTH_NORMAL, 2=HEALTH_ABNORMAL */
   int health_state;
-#ifdef TS_CPU_BIND
+#ifdef LT_CPU_BIND
   void *cpu_alloc;              /* struct CpuAlloc * 由 cpu_bind 管理 */
 #endif
 };
@@ -110,8 +110,21 @@ int findjob_idx(int jobid);
 struct Job *get_job(int jobid);
 struct Job *find_finished_job(int jobid);
 const char *jstate2string(enum Jobstate s);
+/* 1 = the job ended with a non-zero exit status, a signal, or by signal. */
+int job_result_failed(const struct Job *p);
+/* User-facing state name: a failed FINISHED job is shown as "failed".
+ * jstate2string() stays the pure enum -> string mapping. */
+const char *jstate2string_user(const struct Job *p);
+/* Same, for callers that only have the enum plus the exit status. */
+const char *jstate2string_user_ex(enum Jobstate state, int failed);
 int job_is_running(int jobid);
 int job_is_holding_client(int jobid);
+/* 1 = the dependency is satisfied (terminal FINISHED/SKIPPED, or gone) */
+int job_dependency_satisfied(int jobid);
+/* 1 = wall-time limit exceeded; a limit <= 0 never trips */
+int job_exceeded_walltime(time_t work, int64_t wall);
+/* returns >= 1 (a job always occupies at least one slot) */
+int normalize_num_slots(int requested);
 int wake_hold_client(void);
 int next_run_job(void);
 void s_init_jobids(int i);
@@ -135,6 +148,7 @@ int s_check_running_pid(pid_t pid);
 void s_read_sqlite(void);
 int s_find_pid(pid_t target_pid, int deep_search);
 int s_update_slots_usage(void);
+void s_check_timeouts_periodic(void);
 void s_cleanup_orphan_queued(void);
 void s_relegate_job(struct Job *p);
 void send_list_line(int s, const char *str);

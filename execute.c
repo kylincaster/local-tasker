@@ -1,5 +1,5 @@
 /*
-    Task Spooler PLUS - a multi-user job scheduler like slurm.
+    LocalTasker - a multi-user job scheduler like slurm.
     Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
 
     Please find the license in the provided COPYING file.
@@ -27,7 +27,6 @@
 #include "error.h"
 #include "client.h"
 #include "runtime_limit.h"
-
 
 
 int cgroups_freeze_ok(int jobid, pid_t pid);
@@ -238,8 +237,11 @@ static void run_parent(int fd_read_filename, int pid, struct Result *result) {
   }
 
   command_line.rt_pid = pid;
-  if (command_line.on_finish_cmd && ofname)
-      command_line.rt_output = strdup(ofname);
+  /* Keep the output filename for the on-finish template ({output}). It must
+   * not depend on on_finish_cmd being set at this point: the value is consumed
+   * later, and storing it unconditionally keeps the lifetime simple. */
+  free(command_line.rt_output);
+  command_line.rt_output = ofname ? strdup(ofname) : NULL;
 
   /* Calculate times */
   times(&cpu_times);
@@ -287,13 +289,12 @@ static void run_gzip(int fd_out, int fd_in) {
 
 static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
   char *outfname;
-  char errfname[4100]; /* .e */
   char jobid_str[100];
 
   int namesize;
   int outfd;
   int err;
-  char *label = "ts_out";
+  char *label = "lt_out";
   if (command_line.logfile) {
     label = command_line.logfile;
   } else if (command_line.label) {
@@ -304,8 +305,16 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
   // int len_outfname = 1 + strlen(label) + strlen(".XXXXXX") + 1;
   int len_outfname = 3 + strlen(label) + strlen(jobid_str);
   if (command_line.outfile == NULL) {
-    outfname = malloc(len_outfname);
-    snprintf(outfname, len_outfname, "/%s.%d", label, jobid);
+    if (label[0] == '/') {
+      /* Absolute -O path: keep it absolute instead of gluing it onto the
+       * job's working directory (which produced "<cwd>/<abs-path>"). */
+      outfname = malloc(len_outfname);
+      snprintf(outfname, len_outfname, "%s.%d", label, jobid);
+      tmpdir = "";
+    } else {
+      outfname = malloc(len_outfname);
+      snprintf(outfname, len_outfname, "/%s.%d", label, jobid);
+    }
   } else {
     outfname = command_line.outfile;
     tmpdir = "";
@@ -341,20 +350,8 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
       /* which go to pipe write handle */
       err = dup2(p[1], 1);
       assert(err != -1);
-      if (command_line.stderr_apart) {
-        int errfd;
-        strncpy(errfname, outfname_full, sizeof errfname);
-        strncat(errfname, ".e", 2 + 1);
-        errfd = open(errfname, O_CREAT | O_WRONLY | O_TRUNC, 0644);
-        assert(errfd != -1);
-        err = dup2(errfd, 2);
-        assert(err != -1);
-        err = close(errfd);
-        assert(err == 0);
-      } else {
-        err = dup2(p[1], 2);
-        assert(err != -1);
-      }
+      err = dup2(p[1], 2);
+      assert(err != -1);
       err = close(p[1]);
       assert(err == 0);
 
@@ -367,15 +364,7 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
       // outfd = mkstemp(outfname_full); /* stdout */
       outfd = open(outfname_full, O_CREAT | O_WRONLY | O_TRUNC, 0644);
       dup2(outfd, 1); /* stdout */
-      if (command_line.stderr_apart) {
-        int errfd;
-        strncpy(errfname, outfname_full, sizeof errfname);
-        strncat(errfname, ".e", 2 + 1);
-        errfd = open(errfname, O_CREAT | O_WRONLY | O_TRUNC, 0644);
-        dup2(errfd, 2);
-        close(errfd);
-      } else
-        dup2(outfd, 2);
+      dup2(outfd, 2); /* stderr */
       close(outfd);
     }
 
@@ -395,7 +384,7 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
     create_closed_read_on(0);
 
   /* We create a new session, so we can kill process groups as:
-       kill -- -`ts -p` */
+       kill -- -`localtasker -p` */
   setsid();
 
   pid_t my_pid = getpid();
@@ -466,7 +455,7 @@ int run_job(int jobid, struct Result *res) {
     run_child(p[1], path, jobid);
     /* Not reachable, if the 'exec' of the command
      * works. Thus, command exists, etc. */
-    fprintf(stderr, "ts could not run the command\n");
+    fprintf(stderr, "localtasker could not run the command\n");
     // free((char *)tmpdir);
     exit(EXIT_FAILURE);
     /* To avoid a compiler warning */

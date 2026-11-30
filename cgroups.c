@@ -19,8 +19,6 @@
 
 /* ---- path constants ---- */
 
-#define CGROUP_PATTERN          "LOCALTASKER_%d_%d"
-
 #ifdef CGROUP_V2
 
 #define CGROUP_DIR              "/sys/fs/cgroup"
@@ -377,7 +375,7 @@ static void cgroups_v2_clean_dir(const char *cg_dir) {
     while ((ent = readdir(dir)) != NULL) {
         int jobid;
         pid_t pid;
-        if (sscanf(ent->d_name, "LOCALTASKER_%d_%d", &jobid, &pid) != 2) {
+        if (sscanf(ent->d_name, CGROUP_PATTERN, &jobid, &pid) != 2) {
             continue;
         }
         if (s_check_running_pid(pid) == 0) {
@@ -699,7 +697,7 @@ static void cgroups_v1_clean_dir(const char *cg_dir, cleanup_func_t cleanup_func
         int jobid;
         pid_t pid;
 
-        if (sscanf(ent->d_name, "LOCALTASKER_%d_%d", &jobid, &pid) != 2) {
+        if (sscanf(ent->d_name, CGROUP_PATTERN, &jobid, &pid) != 2) {
             continue;
         }
         if (s_check_running_pid(pid) == 0) {
@@ -1003,7 +1001,7 @@ void cgroups_restore_all_cpu_bind(void)
         int jobid;
         pid_t pid;
 
-        if (sscanf(ent->d_name, "LOCALTASKER_%d_%d", &jobid, &pid) != 2)
+        if (sscanf(ent->d_name, CGROUP_PATTERN, &jobid, &pid) != 2)
             continue;
         if (pid <= 0) continue;
 

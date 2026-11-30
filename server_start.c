@@ -30,8 +30,6 @@
 #include "cpu_bind.h"
 #endif
 
-static int fork_server();
-
 static void try_check_ownership() {
   int res;
   struct stat socketstat;
@@ -46,13 +44,6 @@ static void try_check_ownership() {
 
   // if (socketstat.st_uid != getuid())
   //  error("The uid %i does not own the socket %s.", getuid(), socket_path);
-}
-
-void wait_server_up(int fd) {
-  char a;
-
-  read(fd, &a, 1);
-  close(fd);
 }
 
 static void server_info() {
@@ -72,38 +63,6 @@ static void server_daemon() {
   server_info();
   server_main(0, socket_path);
   exit(EXIT_SUCCESS);
-}
-
-/* Returns the fd where to wait for the parent notification */
-static int fork_server() {
-  int pid;
-  int p[2];
-
-  /* !!! stdin/stdout */
-  pipe(p);
-
-  pid = fork();
-  switch (pid) {
-  case 0: /* Child */
-    close(p[0]);
-    close(server_socket);
-    /* Close all std handles for the server */
-    close(0);
-    close(1);
-    close(2);
-    setsid();
-    server_info();
-    server_main(p[1], socket_path);
-    exit(EXIT_SUCCESS);
-    break;
-  case -1: /* Error */
-    return -1;
-  default: /* Parent */
-    server_info();
-    close(p[1]);
-  }
-  /* Return the read fd */
-  return p[0];
 }
 
 void notify_parent(int fd) {
@@ -273,9 +232,8 @@ int ensure_single_instance_kill(int grace_seconds) {
   return killed;
 }
 
-int ensure_server_up(int daemonFlag) {
+int ensure_server_up(void) {
   int res;
-  int notify_fd = -1;
   server_socket = socket(AF_UNIX, SOCK_STREAM, 0);
   if (server_socket == -1)
     error("getting the server socket");
@@ -305,32 +263,21 @@ int ensure_server_up(int daemonFlag) {
 
   /* Try starting the server */
   if (getuid() == root_UID) {
-    if (!command_line.start_service && !daemonFlag) {
-      error("Server not running. Start it with 'localtasker --start-service'.");
-    }
-    if (daemonFlag) {
-      if (command_line.only_daemon) {
-        printf("Start localtasker server in only-daemon mode\n");
-        ensure_single_instance_kill(5);
-      } else {
-        if (ensure_single_instance() != 0) {
-          error("Error: another localtasker server instance is already running.");
-        }
-        printf("Start localtasker server as daemon\n");
-      }
-      server_daemon();
+    if (command_line.only_daemon) {
+      printf("Start localtasker server in only-daemon mode\n");
+      ensure_single_instance_kill(5);
     } else {
-      printf("start localtasker server\n");
-      notify_fd = fork_server();
+      if (ensure_single_instance() != 0) {
+        error("Error: another localtasker server instance is already running.");
+      }
+      printf("Start localtasker server as daemon\n");
     }
+    server_daemon();
   } else {
     printf("Running the LocalTasker server as the ROOT user is the only "
            "allowed option.\n");
   }
 
-  if (notify_fd != -1) {
-    wait_server_up(notify_fd);
-  }
   res = try_connect(server_socket);
 
   free(socket_path);

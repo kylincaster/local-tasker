@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include "main.h"
 #include "jobs.h"     /* max_jobs, max_slots, dump_jobs_struct */
+#include "cgroups.h"  /* CGROUP_PATTERN, cgroups_freeze_ok */
 #include "server.h"   /* dump_conns_struct */
 #include "notify.h"   /* dump_notifies_struct */
 #include "sqlite.h"   /* close_sqlite */
@@ -31,12 +32,12 @@ void dump_conns_struct(FILE *out)    { (void)out; }   /* 真身 server.c:1063 */
 int cgroups_freeze_ok(int jobid, pid_t pid) {
   char path[256];
   snprintf(path, sizeof(path),
-           "/sys/fs/cgroup/freezer/LOCALTASKER_%d_%d/freezer.state",
+           "/sys/fs/cgroup/freezer/" CGROUP_PATTERN "/freezer.state",
            jobid, (int)pid);
   if (access(path, F_OK) == 0)
     return 1;
   snprintf(path, sizeof(path),
-           "/sys/fs/cgroup/LOCALTASKER_%d_%d/cgroup.procs",
+           "/sys/fs/cgroup/" CGROUP_PATTERN "/cgroup.procs",
            jobid, (int)pid);
   FILE *fp = fopen(path, "r");
   if (fp == NULL)

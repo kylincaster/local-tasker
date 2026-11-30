@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
   /* R1: the server can no longer inherit SIGPIPE being ignored from a client
    * fork, so it has to ignore it itself. */
   ignore_sigpipe();
-  ensure_server_up(1);
+  ensure_server_up();
   /* Only reached when a server was already running (try_connect succeeded);
    * server_daemon() does not return. */
   printf("localtasker server is already running.\n");

@@ -45,6 +45,10 @@ LocalTasker began as a fork of [Task Spooler by Lluís Batlle i Rossell](https:/
 - **Wall-time enforcement** — auto-pause timed-out jobs, re-queue with extended deadline
 - **Client auto-reconnect** — running jobs survive server restarts
 
+### Changelog
+
+See [CHANGELOG](CHANGELOG.md).
+
 ## Features
 
 - **Cross-platform** task queue for GNU/Linux, Darwin, Cygwin, FreeBSD
@@ -66,6 +70,7 @@ LocalTasker began as a fork of [Task Spooler by Lluís Batlle i Rossell](https:/
 
 - `tools/migrate_uid.py` — Migrate old `uid` column (vec index) to Linux UIDs in `localtasker.db`
 - `tools/clear_finished.py` — Clear or `--drop` + recreate the Finished table
+- `tools/gen_topology.py` — Generate the CPU topology headers in one go, skipping trivial/duplicate strategies
 
 ## Quick Start
 
@@ -194,6 +199,10 @@ mount | grep cgroup
 # v1 shows: cgroup on /sys/fs/cgroup/cpu, freezer, cpuset ...
 # v2 shows: cgroup2 on /sys/fs/cgroup type cgroup2
 ```
+
+### CPU Binding (LT_CPU_BIND)
+
+Build with `LT_CPU_BIND=1` to detect the NUMA topology automatically and bind each job to the best CPU group. Hyper-Threading siblings are excluded by default; pass `--ht` to include them. Allocations are defragmented automatically after every job finishes, preserving NUMA affinity as far as possible.
 
 ### Single-instance guard
 

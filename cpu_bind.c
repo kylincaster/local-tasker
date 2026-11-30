@@ -517,7 +517,7 @@ static void cpu_bind_defrag_run(struct defrag_work *work)
 
 static void io_cg_group_name(int jobid, pid_t pid, char *buf, size_t size)
 {
-    snprintf(buf, size, "LOCALTASKER_%d_%d", jobid, pid);
+    snprintf(buf, size, CGROUP_PATTERN, jobid, pid);
 }
 
 static int io_cg_write(const char *path, const char *fmt, ...)

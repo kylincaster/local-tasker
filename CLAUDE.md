@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **LocalTasker is a C-language multi-user job scheduler — think of it as a lightweight Slurm for shared workstations.** It ships as two binaries that talk over a Unix domain socket: `localtasker` (client CLI) and `localtaskerhub` (server daemon). No daemon management, no database setup, no cluster infrastructure.
 
-The client locates the server binary via `find_server_binary()` (`client_main.c`): `LT_SERVER_BIN` env var → `localtaskerhub` in the directory of `/proc/self/exe` → `localtaskerhub` on `PATH`. If no server is listening and the client runs as root, it forks and execs `localtaskerhub` and polls until the socket accepts.
+The client locates the server binary via `find_server_binary()` (`client_main.c`): `LT_SERVER_BIN` env var → `localtaskerhub` in the directory of `/proc/self/exe` → `localtaskerhub` on `PATH`. If no server is listening and the client runs as root with `--start-service`, it forks and execs `localtaskerhub` and polls until the socket accepts; without `--start-service` the client just reports that the server is not running.
 
 ### One-line mental model
 
@@ -107,9 +107,9 @@ localtasker (client)  ──Unix socket──▶  localtaskerhub (server daemon)
 ```
 
 1. `client_main.c` — client CLI: `parse_opts()` and dispatch to `c_*` client functions; also `find_server_binary()` + auto-launch of `localtaskerhub`
-2. `main.c` — server entry point (`localtaskerhub`): version/help banner for the hub, boot sequence, `ensure_server_up(1)`
+2. `main.c` — server entry point (`localtaskerhub`): version/help banner for the hub, boot sequence, `ensure_server_up()`
 3. `server.c` — `server_main()` → `server_loop()`: single-threaded `select()` loop over client connections
-4. `server_start.c` — socket path creation, `ensure_server_up()` / `wait_server_up()`, single-instance guard (`ensure_single_instance_kill`)
+4. `server_start.c` — socket path creation, `ensure_server_up()` (probe, then daemonise or fail), single-instance guard (`ensure_single_instance_kill`)
 5. `client.c` — client-side message send/recv for every action (queue, list, kill, tail, etc.)
 6. `jobs.c` — core job queue: `vec_t active_jobs` / `vec_t finished_jobs`, job lifecycle (QUEUED→RUNNING→FINISHED), slot accounting, wall-time timeout check, dependency resolution, cgroups freeze/thaw integration
 7. `execute.c` — `run_job()`: fork+exec the user command, capture exit status and timing
@@ -135,8 +135,8 @@ localtasker sleep 30
   │   → command_line.request = c_QUEUE
   │   → command_line.command = ["sleep", "30"]
   │
-  ├─ server_start.c: ensure_server_up()
-  │   → if server not running, fork()+exec(localtaskerhub --daemon)
+  ├─ client_main.c: client_ensure_connected()
+  │   → if server not running, fork()+exec(localtaskerhub --daemon) (root + --start-service only)
   │
   ├─ client.c: c_new_job()
   │   → build Msg{NEWJOB, command, path, env, slots, wall_time...}
@@ -159,7 +159,7 @@ localtasker sleep 30
   │       ├─ for each QUEUED job:
   │       │   ├─ check user slot limit (user->busy + N ≤ user->max_slots)
   │       │   ├─ check global busy_slots + N ≤ max_slots
-  │       │   ├─ check dependencies satisfied
+  │       │   ├─ check dependencies satisfied (only FINISHED/SKIPPED count)
   │       │   ├─ check schedule_time reached
   │       │   └─ if all OK → s_mark_job_running() + s_send_runjob()
   │       └─ s_send_runjob():
@@ -187,12 +187,14 @@ localtasker sleep 30
   │   ├─ update DB: insert Finished, delete Jobs
   │   ├─ cgroups_clean_job()  # remove cgroup directory
   │   ├─ cpu_bind_free()  # release CPU allocation
-  │   ├─ notify_errorlevel() → wake dependent jobs
+  │   ├─ notify_errorlevel() → accumulate dependency_errorlevel (for -W)
   │   ├─ on_finish hook (LT_ONFINISH or --on-finish)
   │   └─ next_run_job()  # try to dispatch waiting jobs
   │
   └─ Final state: job is FINISHED in finished_jobs vec + "Finished" DB table
 ```
+
+**Dependency readiness** — dependents are never woken by an event. Every `next_run_job()` scan polls `job_dependency_satisfied()` (`jobs.c:234`), which reports ready only when the dependency is FINISHED/SKIPPED or is gone entirely; QUEUED, RUNNING, PAUSE (including a timeout requeue), LOCKED, ABNORMAL, etc. all keep dependents waiting. `notify_errorlevel()` only accumulates `dependency_errorlevel` for `-W`. Dispatch itself is gated per user by `USER(uid)->queue == 0` (`jobs.c:1168`), and `queue` counts every non-RUNNING job, so a job relegated from RUNNING to PAUSE is re-examined on the next scan.
 
 ### Job state machine
 
@@ -212,7 +214,7 @@ Special states: HOLDING_CLIENT (queue full), DELINK (client disconnected)
 
 ### User auth & slots
 
-The server reads a user config file (path from `LT_USER_PATH` or env var) that maps usernames to max slot counts. Usernames are resolved to UIDs via `getpwnam()`. Users are stored in a dynamic `vec_t users_vec` with `struct User` entries. `SO_PEERCRED` on the Unix socket identifies the caller — the server looks up the peer's UID in the user vec. Root (UID 0) has full control. Each user gets a slot budget; jobs specify required slots via `-N`.
+The server reads a user config file (path from `LT_USER_PATH` or env var) that maps usernames to max slot counts. Usernames are resolved to UIDs via `getpwnam()`. Users are stored in a dynamic `vec_t users_vec` with `struct User` entries. `SO_PEERCRED` on the Unix socket identifies the caller — the server looks up the peer's UID in the user vec. Root (UID 0) has full control. Each user gets a slot budget; jobs specify required slots via `-N`. The client rejects `-N < 1` before it ever contacts the server (`client_main.c`, the `-N` branch of `parse_opts()`); `normalize_num_slots()` (`jobs.c:253`) is only a server-side guard that clamps jobs submitted by stale or foreign clients to at least one slot.
 
 **user.txt format**:
 ```
@@ -264,7 +266,7 @@ localtasker --wtime 1d    ./train.py   # max 1 day
 
 - Use `--wtime` with a duration string (suffixes: `s`, `m`, `H`, `d`, `w`; no suffix = seconds).
 - Default is **7 days** (`DEFAULT_MAX_WALL_TIME = 604800`), overridden by env `LT_MAX_WALL_TIME`.
-- The effective wall_time is `min(user's --wtime, get_max_wall_time())`, set at job creation (`jobs.c:808-813`).
+- The effective wall_time is `min(user's --wtime, get_max_wall_time())`, set at job creation (`jobs.c:901-907`).
 
 ### Parse duration format (`parse_time`, runtime_limit.c)
 
@@ -276,23 +278,30 @@ localtasker --wtime 1d    ./train.py   # max 1 day
 ### Timeout detection flow
 
 ```
-s_update_slots_usage()          ← called every server loop tick (~1s)
-  └─ s_check_timeout()          ← jobs.c:232
-      ├─ backward scan active_jobs for RUNNING jobs
-      ├─ for each: check_timeout(p)  ← jobs.c:211
-      │   ├─ get_work_time_by_job()  → actual work time (excluding pauses)
-      │   ├─ if work_time > i64abs(wall_time) && work_time >= 3:
-      │   │   ├─ s_relegate_job(p)     ← pause + negative wall_time + PAUSE
-      │   │   │   ├─ safe_pause_job(p)  → SIGSTOP / cgroup freezer
-      │   │   │   ├─ wall_time = -i64abs(wall_time) - 86400
-      │   │   │   ├─ update_field_int64("Jobs", wall_time)
-      │   │   │   └─ state = PAUSE
-      │   │   └─ return 1 (timed out)
-      │   └─ else → return 0 (not yet)
-      └─ for each timed-out job:
-          ├─ vec_remove + vec_push to back of active_jobs
-          └─ movebottom_DB(jobid)  → order_id = max+1 (DB sync)
+server_loop()                    ← every select() tick (~1s)
+  └─ s_check_timeouts_periodic() ← jobs.c:319
+      └─ s_check_timeout()       ← jobs.c:281
+          ├─ backward scan active_jobs for RUNNING jobs
+          ├─ for each: check_timeout(p)  ← jobs.c:257
+          │   ├─ get_work_time_by_job()  → actual work time (excluding pauses)
+          │   ├─ if job_exceeded_walltime(work_time, p->wall_time)  ← jobs.c:245
+          │   │   (wall_time > 0 required: work_time > wall_time; a limit
+          │   │    <= 0, e.g. the negative requeue encoding, disables the check;
+          │   │    there is no "minimum 3 seconds" floor)
+          │   │   ├─ s_relegate_job(p)     ← pause + negative wall_time + PAUSE
+          │   │   │   ├─ safe_pause_job(p)  → cgroup freezer (frees slots/cores)
+          │   │   │   ├─ wall_time = -i64abs(wall_time) - 86400
+          │   │   │   ├─ update_field_int64("Jobs", wall_time)
+          │   │   │   ├─ state = PAUSE
+          │   │   │   └─ user->queue++ (a RUNNING job was not queued)
+          │   │   └─ return 1 (timed out)
+          │   └─ else → return 0 (not yet)
+          └─ for each timed-out job:
+              ├─ vec_remove + vec_push to back of active_jobs
+              └─ movebottom_DB(jobid)  → order_id = max+1 (DB sync)
 ```
+
+The same `s_check_timeout()` also runs from `s_update_slots_usage()` on request-handler paths, but enforcement does not depend on it: the per-tick `s_check_timeouts_periodic()` is what guarantees a job is relegated even when no client polls the server.
 
 **Key function — `get_work_time_by_job()`** (runtime_limit.c):
 ```c
@@ -303,7 +312,7 @@ This is **wall-clock time excluding pauses**. Uses `CLOCK_MONOTONIC` so system s
 
 ### What happens to the timed-out job
 
-1. **Process is frozen** — `safe_pause_job()` sends `SIGSTOP` to the process group (or freezes the cgroup), and frees CPU binding cores.
+1. **Process is frozen** — `safe_pause_job()` freezes the job's cgroup (`cgroups_freeze_job()`), frees its slot accounting (`free_cores()`) and releases its CPU binding cores. It does not send `SIGSTOP`; the freezer cgroup is the pause mechanism.
 2. **wall_time becomes negative** — the negative sign is a flag meaning "timeout-paused" (vs user-paused). The extra `-86400` (24h) is a **cooldown offset**.
 3. **Job moves to queue back** — `vec_remove` + `vec_push` + `movebottom_DB()` ensures other jobs get dispatched first.
 4. **DB synced** — `wall_time` and `order_id` are written to SQLite so ordering survives restart.
@@ -318,10 +327,11 @@ if (p->wall_time < 0)  jobstate = "requeue";
 else                   jobstate = "pause  ";
 ```
 
-**Resume decision** (`next_run_job()`, jobs.c:1085-1095):
+**Resume decision** (`next_run_job()`, jobs.c:1207-1239):
 ```c
 if (p->state == PAUSE && p->wall_time < 0) {
-    if (i64abs(p->wall_time) <= get_cpu_time_by_pid(p->pid))
+    /* dependencies must still be satisfied, as for QUEUED jobs */
+    if (get_cpu_time_by_pid(p->pid) < i64abs(p->wall_time))
         continue;  // still cooling
     config_running(p);
     s_send_runjob(p->client_socket, p->jobid);

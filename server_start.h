@@ -7,8 +7,7 @@
 #ifndef SERVER_START_H
 #define SERVER_START_H
 
-void wait_server_up(int fd);
-int ensure_server_up(int daemonFlag);
+int ensure_server_up(void);
 void notify_parent(int fd);
 int ensure_single_instance_kill(int grace_seconds);
 

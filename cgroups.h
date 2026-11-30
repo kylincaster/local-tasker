@@ -9,6 +9,11 @@
 
 #include "jobs.h"
 
+/* Naming pattern of a per-job cgroup: LOCALTASKER_<jobid>_<pid>.
+   Single source of truth: cgroups.c, cpu_bind.c and the client stubs all
+   use this macro instead of writing the literal out again. */
+#define CGROUP_PATTERN "LOCALTASKER_%d_%d"
+
 void cgroups_create_job(const struct Job *p);
 void cgroups_clean_job(const struct Job *p);
 void cgroups_clean_all_finished(void);

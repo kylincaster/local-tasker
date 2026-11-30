@@ -152,7 +152,6 @@ static struct option longOptions[] = {
     {"only-daemon", no_argument, NULL, 0},
     {"tmp", no_argument, NULL, 0},
     {"jobid", required_argument, NULL, 'J'},
-    {"stime", required_argument, NULL, 0},
     {"check-daemon", no_argument, NULL, 0},
     {"no-bind", no_argument, NULL, 0},
     {"no-bind-defrag", no_argument, NULL, 0},
@@ -242,8 +241,6 @@ void parse_opts(int argc, char **argv) {
         } else {
           command_line.jobid = -1;
         }
-      } else if (strcmp(longOptions[optionIdx].name, "stime") == 0) {
-        command_line.start_time = str2int64(optarg);
       } else if (strcmp(longOptions[optionIdx].name, "find-by-pid") == 0) {
         command_line.request = c_FIND_PID;
         command_line.taskpid = str2int64(optarg);
@@ -517,7 +514,9 @@ void parse_opts(int argc, char **argv) {
       }
       break;
     case '?':
-      error("Error: Unknown option -%c.\n", optopt);
+      if (optopt != 0)
+        error("Error: Unknown option -%c.\n", optopt);
+      error("Error: Unknown option %s.\n", argv[optind - 1]);
     }
   }
 
@@ -605,7 +604,7 @@ static void print_help(const char *cmd) {
   printf("Environment Variables:\n");
   printf("  LT_SOCKET        : Unix socket path (default: $TMPDIR/socket-lt.root)\n");
   printf("  LT_SERVER_BIN    : Path to the localtaskerhub server binary (auto-launch)\n");
-  printf("  LT_SERVICE_NAME  : Service name (default: %s)\n", DEFAULT_HPC_NAME);
+  printf("  LT_SERVICE_NAME  : Service name (currently: %s)\n", lt_service_name());
   printf("  LT_MAXFINISHED   : Max finished jobs in queue (default: %d)\n", DEFAULT_MAXFINISHED);
   printf("  LT_MAXCONN       : Max concurrent connections (max %d, default: %d)\n", MAXCONN, MAXCONN);
   printf("  LT_ENV           : Command to gather job info during enqueue\n");
@@ -651,7 +650,7 @@ static void print_help(const char *cmd) {
   printf("  --no-bind-defrag            Disable CPU defrag (server start)\n");
   printf("  --n-retry [N]               Max retries if job fails within 15 sec\n");
   printf("  --add-wtime [time]          Add/subtract job wall time (root only, negative OK)\n");
-  printf("  --job, -J [id]              Specify job ID for command\n");
+  printf("  --jobid, -J [id]            Specify job ID for command\n");
   printf("  --daemon                    Run as daemon (root only)\n");
   printf("  --start-service             Start server as system service (root only)\n");
   printf("  --only-daemon               Run as sole daemon, kill competing root instances (root only)\n");

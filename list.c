@@ -89,7 +89,7 @@ char *joblist_headers() {
   line = malloc(320);
   snprintf(line, 320,
            "[%s]\n%-4s %-9s %-6s %-7s %-10s %7s  %-20s  Log [run=%i/%i %.2f%%] %s\n",
-           DEFAULT_HPC_NAME,
+           lt_service_name(),
            "ID", "State", "Proc.", "User", "Label", "Time", "Command",
            busy_slots, max_slots, 100.0 * busy_slots / max_slots, extra);
   return line;

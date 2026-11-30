@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Migrate ts_UID column in localtasker SQLite database.
+"""Migrate uid column in localtasker SQLite database.
 
 The old format stored a user-list index (0=root, 1=first user, ...).
 The new format stores the Linux UID directly.
@@ -12,7 +12,7 @@ import sys
 import sqlite3
 
 # ─── Edit this mapping ──────────────────────────────────────
-# old ts_UID index → Linux UID
+# old uid index → Linux UID
 # 0 is always root (uid 0), add your users below.
 MAPPING = {
     0: 0,       # root
@@ -36,7 +36,7 @@ def migrate(db_path, mapping):
             continue
 
         rows = conn.execute(
-            f"SELECT jobid, ts_UID FROM {table}"
+            f"SELECT jobid, uid FROM {table}"
         ).fetchall()
 
         count = 0
@@ -44,13 +44,13 @@ def migrate(db_path, mapping):
             if old_val in mapping:
                 new_val = mapping[old_val]
                 conn.execute(
-                    f"UPDATE {table} SET ts_UID=? WHERE jobid=?",
+                    f"UPDATE {table} SET uid=? WHERE jobid=?",
                     (new_val, jobid),
                 )
                 count += 1
                 print(f"  [{table}] job {jobid}: {old_val} → {new_val}")
             else:
-                print(f"  [{table}] job {jobid}: ts_UID={old_val} unmapped, skipped")
+                print(f"  [{table}] job {jobid}: uid={old_val} unmapped, skipped")
 
         print(f"  {table}: {count} row(s) updated\n")
 

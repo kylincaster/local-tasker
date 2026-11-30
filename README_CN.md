@@ -67,7 +67,7 @@ LocalTasker 从 [Lluís Batlle i Rossell 的 Task Spooler](https://vicerveza.hom
 
 ## 工具
 
-- `tools/migrate_uid.py`：把 `localtasker.db` 里旧格式的 `ts_UID` 迁移为 Linux UID
+- `tools/migrate_uid.py`：把 `localtasker.db` 里旧格式的 `uid` 迁移为 Linux UID
 - `tools/clear_finished.py`：清空 / 重建 Finished 表
 - `tools/gen_topology.py`：一键生成 CPU 拓扑头文件，自动跳过平凡/重复策略
 
@@ -136,7 +136,7 @@ make clean                # 清理对象文件和两个二进制
 ## 从 Task Spooler PLUS 2.x 迁移
 
 1. **环境变量**：所有 `TS_*` 改成 `LT_*`——`TS_SOCKET`→`LT_SOCKET`、`TS_SLOTS`→`LT_SLOTS`、`TS_USER_PATH`→`LT_USER_PATH`、`TS_LOGFILE_PATH`→`LT_LOGFILE_PATH`、`TS_SQLITE_PATH`→`LT_SQLITE_PATH`、`TS_MAXFINISHED`→`LT_MAXFINISHED`、`TS_MAX_WALL_TIME`→`LT_MAX_WALL_TIME`、`TS_SORTJOBS`→`LT_SORTJOBS`、`TS_SAVELIST`→`LT_SAVELIST`、`TS_ONFINISH`→`LT_ONFINISH`、`TS_ENV`→`LT_ENV`、`TS_MAXCONN`→`LT_MAXCONN`、`TS_FIRST_JOBID`→`LT_FIRST_JOBID`、`TS_NO_CPU_BIND`→`LT_NO_CPU_BIND`。另外新增了 `LT_SERVER_BIN` 用来指定服务端二进制。
-2. **数据库文件**：默认从 `task-spooler.db` 改成 `localtasker.db`。停服后执行 `mv task-spooler.db* localtasker.db*`（或者用 `LT_SQLITE_PATH` 指向原文件）。表结构以及包括 `ts_UID` 在内的列名都没变，老库可以直接接着用。
+2. **数据库文件**：默认从 `task-spooler.db` 改成 `localtasker.db`。停服后执行 `mv task-spooler.db* localtasker.db*`（或者用 `LT_SQLITE_PATH` 指向原文件）。表结构其余部分没变，但用户列现在叫 `uid`，老库需要跑一遍 `python3 migrate_db.py old.db new.db`（或手动 `ALTER TABLE ... RENAME COLUMN`）。
 3. **套接字路径**：`/tmp/socket-ts.root` 改为 `/tmp/socket-lt.root`，对应的错误日志变成 `<socket>.error`。旧 socket 文件在停服后可以直接删掉。
 4. **cgroup 前缀**：`TASK_SPOOLER_*` 目录改为 `LOCALTASKER_*`。升级前先停旧服务并清理残留目录（v1：`/sys/fs/cgroup/{cpu,freezer,cpuset}/TASK_SPOOLER_*`，v2：`/sys/fs/cgroup/TASK_SPOOLER_*`）。
 5. **输出文件**：新任务写 `lt_out.*`，不再是 `ts_out.*`。旧文件保留可读。

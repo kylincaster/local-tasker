@@ -19,7 +19,7 @@
 
 /* ---- path constants ---- */
 
-#define SPOOL_PATTERN           "LOCALTASKER_%d_%d"
+#define CGROUP_PATTERN          "LOCALTASKER_%d_%d"
 
 #ifdef CGROUP_V2
 
@@ -80,7 +80,7 @@ static inline int cg_mkdir(char const *path) {
 }
 
 static inline void cg_group_name(int jobid, pid_t pid, char *buf, size_t size) {
-    snprintf(buf, size, SPOOL_PATTERN, jobid, pid);
+    snprintf(buf, size, CGROUP_PATTERN, jobid, pid);
 }
 
 /* ================================================================
@@ -366,10 +366,10 @@ static int cgroups_v2_cleanup(const char *group) {
     return -1;
 }
 
-static void cgroups_v2_clean_dir(const char *spool_dir) {
-    DIR *dir = opendir(spool_dir);
+static void cgroups_v2_clean_dir(const char *cg_dir) {
+    DIR *dir = opendir(cg_dir);
     if (!dir) {
-        fprintf(stderr, "Error: cannot open dir %s: %s\n", spool_dir, strerror(errno));
+        fprintf(stderr, "Error: cannot open dir %s: %s\n", cg_dir, strerror(errno));
         return;
     }
 
@@ -381,7 +381,7 @@ static void cgroups_v2_clean_dir(const char *spool_dir) {
             continue;
         }
         if (s_check_running_pid(pid) == 0) {
-            printf("[CLEAN] dead task: %s/%s\n", spool_dir, ent->d_name);
+            printf("[CLEAN] dead task: %s/%s\n", cg_dir, ent->d_name);
             cgroups_v2_cleanup(ent->d_name);
         }
     }
@@ -687,10 +687,10 @@ static int cgroups_v1_cleanup_cpu(const char *group) {
 
 typedef int (*cleanup_func_t)(const char *);
 
-static void cgroups_v1_clean_dir(const char *spool_dir, cleanup_func_t cleanup_func) {
-    DIR *dir = opendir(spool_dir);
+static void cgroups_v1_clean_dir(const char *cg_dir, cleanup_func_t cleanup_func) {
+    DIR *dir = opendir(cg_dir);
     if (!dir) {
-        fprintf(stderr, "Error: cannot open dir %s: %s\n", spool_dir, strerror(errno));
+        fprintf(stderr, "Error: cannot open dir %s: %s\n", cg_dir, strerror(errno));
         return;
     }
 
@@ -703,7 +703,7 @@ static void cgroups_v1_clean_dir(const char *spool_dir, cleanup_func_t cleanup_f
             continue;
         }
         if (s_check_running_pid(pid) == 0) {
-            printf("[CLEAN] dead task: %s%s\n", spool_dir, ent->d_name);
+            printf("[CLEAN] dead task: %s%s\n", cg_dir, ent->d_name);
             cleanup_func(ent->d_name);
         }
     }

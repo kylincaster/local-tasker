@@ -68,13 +68,13 @@ $(SERVER): $(COMMON_OBJS) $(SERVER_OBJS)
 main.o: main.c main.h version.h defaults.h server_start.h signals.h error.h
 ifeq ($(GIT_REPO), true)
 	GIT_VERSION=$$(echo $$(git describe --dirty --always --tags) | tr - +); \
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) -DLT_VERSION=$$GIT_VERSION -c $< -o $@
 endif
 
 client_main.o: client_main.c main.h version.h defaults.h client.h msg.h user.h utils.h runtime_limit.h error.h sockpath.h server.h signals.h
 ifeq ($(GIT_REPO), true)
 	GIT_VERSION=$$(echo $$(git describe --dirty --always --tags) | tr - +); \
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) -DLT_VERSION=$$GIT_VERSION -c $< -o $@
 endif
 
 client_stubs.o: client_stubs.c main.h msg.h jobs.h server.h notify.h sqlite.h

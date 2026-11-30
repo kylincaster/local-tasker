@@ -54,8 +54,8 @@ const char *set_server_logfile() {
 }
 
 /*
-  ts_UID from user_number is 1-indexing
-  The minimal ts_UID for a valid user is 1;
+  uid from user_number is 1-indexing
+  The minimal uid for a valid user is 1;
 */
 void write_logfile(const struct Job *p) {
   // char buf[1024] = "";
@@ -137,14 +137,7 @@ void read_user_file(const char *path) {
         s_set_max_slots(0, slots);
         continue;
       }
-    } /* else if (strncmp("LT_FIRST_JOBID", line, 14) == 0) {
-      int res = sscanf(line, "LT_FIRST_JOBID = %d", &slots);
-      if (res == 1 && slots > 0) {
-        printf("LT_FIRST_JOBID = %d\n", slots);
-        s_set_jobids(slots);
-        continue;
-      }
-    } */
+    }
     int res = sscanf(line, "%255s %d", name, &slots);
     if (res != 2) {
       printf("error in read %s at line %s", path, line);

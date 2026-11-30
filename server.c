@@ -222,12 +222,12 @@ static void check_jobDB() {
 */
 
 /*
-int s_add_connection(int jobid, int socket, int hasjob, int ts_UID) {
+int s_add_connection(int jobid, int socket, int hasjob, int uid) {
   if (nconnections < MAXCONN) {
     client_cs[nconnections].jobid = jobid;
     client_cs[nconnections].socket = socket;
     client_cs[nconnections].hasjob = hasjob;
-    client_cs[nconnections].ts_UID = ts_UID;
+    client_cs[nconnections].uid = uid;
     nconnections++;
     return 0;
   } else {

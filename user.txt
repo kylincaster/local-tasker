@@ -3,7 +3,6 @@
 # Username must exist on the system (UID resolved via getpwnam)
 # Lines starting with # are comments
 LT_SLOTS = 16
-LT_FIRST_JOBID = 2000
 # name      slots
 kylin       10
 test1       10

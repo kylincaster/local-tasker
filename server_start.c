@@ -281,14 +281,13 @@ int ensure_server_up(int daemonFlag) {
     error("getting the server socket");
 
   create_socket_path(&socket_path);
-  if (daemonFlag == 1)
-    remove(socket_path); // try to delete it
   res = try_connect(server_socket);
 
   /* Good connection */
   if (res == 0) {
     try_check_ownership();
     free(socket_path);
+    socket_path = NULL;
     return 1;
   }
 
@@ -334,8 +333,8 @@ int ensure_server_up(int daemonFlag) {
   }
   res = try_connect(server_socket);
 
-  
   free(socket_path);
+  socket_path = NULL;
   /* The second time didn't work. Abort. */
   if (res == -1) {
     error("Error: Failed to start the server.\n");

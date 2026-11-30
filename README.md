@@ -64,7 +64,7 @@ LocalTasker began as a fork of [Task Spooler by Lluís Batlle i Rossell](https:/
 
 ## Tools
 
-- `tools/migrate_uid.py` — Migrate old `ts_UID` column (vec index) to Linux UIDs in `localtasker.db`
+- `tools/migrate_uid.py` — Migrate old `uid` column (vec index) to Linux UIDs in `localtasker.db`
 - `tools/clear_finished.py` — Clear or `--drop` + recreate the Finished table
 
 ## Quick Start
@@ -117,9 +117,9 @@ make clean                # Remove objects and both binaries
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `LT_SOCKET` | `$TMPDIR/socket-lt.root` | Unix socket |
-| `LT_USER_PATH` | `/home/kylin/Public/task-spooler/user.txt` | User config |
-| `LT_LOGFILE_PATH` | `/home/kylin/Public/task-spooler/log.txt` | Job log |
-| `LT_SQLITE_PATH` | `/home/kylin/Public/task-spooler/localtasker.db` | SQLite database |
+| `LT_USER_PATH` | `/home/kylin/Public/local-tasker/user.txt` | User config |
+| `LT_LOGFILE_PATH` | `/home/kylin/Public/local-tasker/log.txt` | Job log |
+| `LT_SQLITE_PATH` | `/home/kylin/Public/local-tasker/localtasker.db` | SQLite database |
 | `LT_SLOTS` | `1` | Max concurrent jobs |
 | `LT_MAXFINISHED` | `1000` | Max finished jobs |
 | `LT_MAX_WALL_TIME` | `604800` (seconds, 7 days) | Max wall-time limit |
@@ -131,7 +131,7 @@ Edit `defaults.h` to change the built-in defaults.
 ## Migrating from Task Spooler PLUS 2.x
 
 1. **Environment variables** — every `TS_*` variable is now `LT_*`: `TS_SOCKET`→`LT_SOCKET`, `TS_SLOTS`→`LT_SLOTS`, `TS_USER_PATH`→`LT_USER_PATH`, `TS_LOGFILE_PATH`→`LT_LOGFILE_PATH`, `TS_SQLITE_PATH`→`LT_SQLITE_PATH`, `TS_MAXFINISHED`→`LT_MAXFINISHED`, `TS_MAX_WALL_TIME`→`LT_MAX_WALL_TIME`, `TS_SORTJOBS`→`LT_SORTJOBS`, `TS_SAVELIST`→`LT_SAVELIST`, `TS_ONFINISH`→`LT_ONFINISH`, `TS_ENV`→`LT_ENV`, `TS_MAXCONN`→`LT_MAXCONN`, `TS_FIRST_JOBID`→`LT_FIRST_JOBID`, `TS_NO_CPU_BIND`→`LT_NO_CPU_BIND`. The new `LT_SERVER_BIN` selects the server binary.
-2. **Database file** — the default is now `localtasker.db` instead of `task-spooler.db`. Stop the server, then `mv task-spooler.db* localtasker.db*` (or point `LT_SQLITE_PATH` at the old file). The schema — including the `ts_UID` column name — is unchanged, so an old database keeps working as-is.
+2. **Database file** — the default is now `localtasker.db` instead of `task-spooler.db`. Stop the server, then `mv task-spooler.db* localtasker.db*` (or point `LT_SQLITE_PATH` at the old file). The schema is otherwise unchanged, but the user column is now named `uid`, so an old database needs `python3 migrate_db.py old.db new.db` (or a manual `ALTER TABLE ... RENAME COLUMN`).
 3. **Socket path** — `/tmp/socket-ts.root` is now `/tmp/socket-lt.root`; the error log follows as `<socket>.error`. The stale socket file can be removed once the old server is stopped.
 4. **cgroup prefixes** — `TASK_SPOOLER_*` directories are now `LOCALTASKER_*`. Stop the old server before upgrading and sweep the leftovers (v1: `/sys/fs/cgroup/{cpu,freezer,cpuset}/TASK_SPOOLER_*`, v2: `/sys/fs/cgroup/TASK_SPOOLER_*`).
 5. **Output files** — new jobs write `lt_out.*` instead of `ts_out.*`. Old files stay readable.

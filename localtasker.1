@@ -1,4 +1,4 @@
-.TH LOCALTASKER 1 "2024" "LocalTasker" "User Commands"
+.TH LOCALTASKER 1 "2026" "LocalTasker" "User Commands"
 .SH NAME
 localtasker \- LocalTasker, a multi-user queue system for the unix user
 .SH SYNOPSIS
@@ -80,7 +80,7 @@ Count running jobs.
 \fB\-\-help\fR
 Display help.
 .TP
-\fB\-\-get_label\fR [\fIid\fR]
+\fB\-\-get\-label\fR [\fIid\fR]
 Show job label.
 .TP
 \fB\-\-full-cmd\fR [\fIid\fR]
@@ -98,14 +98,32 @@ Show last enqueued job ID.
 \fB\-\-daemon\fR
 Start the localtasker server as a daemon (root only).
 .TP
-\fB\-\-check-daemon\fR
+\fB\-\-check\-daemon\fR
 Check if the localtasker server is running.
+.TP
+\fB\-\-start\-service\fR
+Start the server on demand if it is not running (root only). This is the
+supported way to bring the server up from a normal client call.
+.TP
+\fB\-\-only\-daemon\fR
+Start the server as the sole daemon, killing older root instances of
+\fBlocaltaskerhub\fR that have been up for more than 5 seconds (root only).
+.TP
+\fB\-\-no\-bind\fR
+Disable CPU binding for this job (and for the server, when passed with
+\fB\-\-daemon\fR).
+.TP
+\fB\-\-no\-bind\-defrag\fR
+Disable CPU defragmentation when the server starts.
 .TP
 \fB\-\-pause\fR [\fIid\fR]
 Pause the given job (freeze via cgroups).
 .TP
 \fB\-\-cont\fR [\fIid\fR]
 Resume a paused job (thaw via cgroups).
+.TP
+\fB\-\-requeue\fR [\fIid\fR]
+Requeue a running or paused job, moving it to the tail of the queue.
 .TP
 \fB\-\-suspend\fR [\fIuser\fR]
 Suspend all jobs for the given user.
@@ -119,16 +137,26 @@ Lock the localtasker server.
 \fB\-\-unlock\-lt\fR
 Unlock the localtasker server.
 .TP
-\fB\-\-relink\fR [\fIpid\fR]
-Reconnect to a running process after server crash.
-.TP
 \fB\-\-wtime\fR <\fIdur\fR>
 Set wall-time limit for this job (e.g. 30s, 3.4m, 1.5H, 2d).
 .TP
 \fB\-\-add-wtime\fR <\fIdur\fR>
 Increase wall-time limit of an existing job (root only).
 .TP
-\fB\-\-job\fR | \fB\-J\fR <\fIid\fR>
+\fB\-\-at\fR <\fItime\fR>
+Schedule the job instead of running it immediately. Accepts relative offsets
+(\fB+5m\fR), a time of day (\fB14:00\fR), or a timestamp
+(\fB2026\-06\-01T14:00\fR).
+.TP
+\fB\-\-on\-finish\fR <\fItmpl\fR>
+Run a command template after the job finishes. Placeholders:
+\fB{jobid}\fR \fB{output}\fR \fB{exitcode}\fR \fB{pid}\fR \fB{label}\fR
+\fB{command}\fR \fB{realtime}\fR \fB{slots}\fR. Overrides \fBLT_ONFINISH\fR.
+.TP
+\fB\-\-n\-retry\fR <\fInum\fR>
+Retry the job up to \fInum\fR times when it fails within 15 seconds.
+.TP
+\fB\-\-jobid\fR | \fB\-J\fR <\fIid\fR>
 Specify a job ID for use with other options.
 .TP
 \fB\-\-serialize\fR | \fB\-M\fR <\fIfmt\fR>
@@ -161,8 +189,9 @@ Gzip the output file (unless \-n).
 \fB\-f\fR
 Run the job in the foreground (don't daemonize).
 .TP
-\fB\-m\fR <\fIemail\fR>
-Send job results by email via ssmtp.
+\fB\-\-tmp\fR
+Store the job output in the temporary directory instead of the log
+directory.
 .TP
 \fB\-d\fR
 Run this job after the last enqueued job completes.
@@ -189,6 +218,19 @@ Set the log filename for this job.
 .TP
 \fBLT_SOCKET\fR
 Path to the Unix socket (default: $TMPDIR/socket\-lt.root).
+.TP
+\fBLT_SERVER_BIN\fR
+Path to the \fBlocaltaskerhub\fR binary the client launches on demand. When
+unset, the client looks next to its own executable and then in \fBPATH\fR.
+.TP
+\fBLT_SERVICE_NAME\fR
+Service name shown in the job list header and in the client help text
+(default: intel_laptop). The header is rendered by the server, so export the
+variable in the server environment to change it there.
+.TP
+\fBLT_NO_CPU_BIND\fR
+When set to a non-empty value, disable the CPU binding allocator in the
+server (only meaningful in builds compiled with CPU binding support).
 .TP
 \fBLT_SLOTS\fR
 Maximum number of concurrent jobs (default: 1).
@@ -219,12 +261,6 @@ Command to run after each job finishes.
 .TP
 \fBLT_ENV\fR
 Command to gather environment info for jobs.
-.TP
-\fBLT_MAIL_FROM\fR
-Sender email address for job result notifications.
-.TP
-\fBLT_MAIL_TIME\fR
-Minimum job duration (seconds) before email notification is sent.
 .TP
 \fBTMPDIR\fR
 Directory for temporary output files.

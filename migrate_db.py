@@ -42,7 +42,7 @@ def migrate_table(src_conn, dst_conn, table_name):
             d["output_filename"],                    # 3
             d["store_output"],                       # 4
             d["pid"],                                # 5
-            d["ts_UID"],                             # 6
+            d["uid"],                                # 6
             d["should_keep_finished"],               # 7
             d["depend_on"],                          # 8
             d["depend_on_size"],                     # 9

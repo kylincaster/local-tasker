@@ -114,7 +114,7 @@ int open_sqlite() {
       "output_filename   TEXT    NOT NULL,"
       "store_output      INT     NOT NULL,"
       "pid               INT     NOT NULL,"
-      "ts_UID            INT     NOT NULL,"
+      "uid               INT     NOT NULL,"
       "should_keep_finished INT NOT NULL,"
       "depend_on         INT     NOT NULL,"
       "depend_on_size    INT     NOT NULL,"
@@ -155,7 +155,7 @@ int open_sqlite() {
       "output_filename   TEXT    NOT NULL,"
       "store_output      INT     NOT NULL,"
       "pid               INT     NOT NULL,"
-      "ts_UID            INT     NOT NULL,"
+      "uid               INT     NOT NULL,"
       "should_keep_finished INT NOT NULL,"
       "depend_on         INT     NOT NULL,"
       "depend_on_size    INT     NOT NULL,"
@@ -343,12 +343,12 @@ static int edit_DB(struct Job *job, const char *table, const char *action) {
   char *esc_ptr = sqlite3_mprintf("%q", info->ptr);
   char *esc_work_dir = sqlite3_mprintf("%q", job->work_dir);
 
-  int ts_uid = job->user ? (int)job->user->uid : -1;
+  int uid = job->user ? (int)job->user->uid : -1;
 
   sprintf(
       sql,
       "%s INTO %s (jobid, command, state, output_filename, store_output, pid, "
-      "ts_UID, should_keep_finished, depend_on, depend_on_size,"
+      "uid, should_keep_finished, depend_on, depend_on_size,"
       "notify_errorlevel_to, notify_errorlevel_to_size, "
       "dependency_errorlevel,label,email,num_slots,errorlevel,died_by_signal," /* email column kept for backward compat */
       "signal,user_sec,system_sec,real_sec,skipped,"
@@ -361,7 +361,7 @@ static int edit_DB(struct Job *job, const char *table, const char *action) {
       "'%s',%d,%d,%ld,%ld,'%ld','%ld','%ld','%ld','%ld','%ld', "
       "%d, %d,'%s');",
       action, table, job->jobid, esc_command, job->state, esc_output,
-      job->store_output, job->pid, ts_uid, job->should_keep_finished,
+      job->store_output, job->pid, uid, job->should_keep_finished,
       esc_depend, // job->depend_on,
       job->depend_on_size, esc_notify, job->notify_errorlevel_to_size,
       job->dependency_errorlevel, esc_label, job->num_slots,

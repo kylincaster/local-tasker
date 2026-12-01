@@ -1114,12 +1114,14 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
         p->state = QUEUED;
         p->user->queue++;
     } else if (p->state == QUEUED) {
-        insert_DB(p, "Jobs");
+        if (insert_DB(p, "Jobs") != 0)
+            warning("Cannot persist job %i to DB (Jobs)", p->jobid);
         p->user->queue++;
     } else if (p->state == LOCKED) {
         ;
     } else {
-        insert_DB(p, "Jobs");
+        if (insert_DB(p, "Jobs") != 0)
+            warning("Cannot persist job %i to DB (Jobs)", p->jobid);
         p->user->queue++;
     }
 
@@ -1278,6 +1280,8 @@ static void new_finished_job(struct Job *j) {
     int err = insert_DB(j, "Finished");
     if (err == 0) {
         delete_DB(j->jobid, "Jobs");
+    } else {
+        warning("Cannot persist job %i to DB (Finished)", j->jobid);
     }
     /* 无论 DB 插入是否成功，都清理 cgroup 和 CPU 绑定，避免资源泄漏 */
     cgroups_clean_job(j);

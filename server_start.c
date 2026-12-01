@@ -47,7 +47,7 @@ static void try_check_ownership() {
 }
 
 static void server_info() {
-  printf("LocalTasker v" LT_MAKE_STR(LT_VERSION) "  (PID %d)\n", getpid());
+  printf("LocalTasker " LT_MAKE_STR(LT_VERSION) "  (PID %d)\n", getpid());
 #ifdef LT_CPU_BIND
   printf("  CPU binding : %s\n", cpu_bind_enabled() ? "ON" : "OFF");
 #endif

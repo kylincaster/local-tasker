@@ -1,5 +1,6 @@
 # Build artifacts
 *.o
+obj*/
 localtasker
 localtaskerhub
 

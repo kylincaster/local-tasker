@@ -63,9 +63,11 @@ with a tmpfs mounted over `/sys/fs/cgroup`.
 
 ## Known caveats in this tree
 
-- `cgroups.o` has no CFLAGS dependency in the `Makefile`, so switching between
-  v1 and v2 builds (or toggling `LT_CPU_BIND`) in the same directory reuses a
-  stale object. Remove `*.o` (not `make clean`) when switching variants.
+- Objects live in per-variant directories (`obj/`, `obj-v2/`, `obj-bind/`,
+  `obj-v2-bind/`), so switching between v1/v2 builds or toggling `LT_CPU_BIND`
+  needs no manual object cleanup. If you need to refresh the version string
+  baked into the binaries (it comes from `git describe` at build time), run
+  `rm -rf obj*` and rebuild.
 
 ---
 ## What is localtasker?

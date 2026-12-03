@@ -177,7 +177,16 @@ int config_running(struct Job *p) {
             cpu_bind_alloc((struct CpuAlloc *)p->cpu_alloc, p->num_allocated);
             struct CpuAlloc *ca = (struct CpuAlloc *)p->cpu_alloc;
             if (ca->error == 0 && ca->count > 0) {
-                cgroups_set_cpuset(p->jobid, p->pid, p->cpu_alloc);
+                /* 暂停期间旧的 cpuset 仍留在 cgroup 里；若新分配会拿走 CPU，
+                 * 护栏会拒绝写入。此时释放本次分配，让作业以旧 cpuset 无绑定
+                 * 地恢复运行 —— 记账与内核状态保持一致（不出现"账上迁走、
+                 * 实际还在旧 CPU 上跑"）。 */
+                if (!cgroups_set_cpuset(p->jobid, p->pid, p->cpu_alloc)) {
+                    warning("Job %i: cpuset kept unchanged by the shrink guard; "
+                            "resuming without CPU binding", p->jobid);
+                    cpu_bind_free(ca);
+                    p->cpu_alloc = NULL;
+                }
             } else {
                 cpu_bind_free(ca);
                 p->cpu_alloc = NULL;

@@ -5,6 +5,7 @@
     Please find the license in the provided COPYING file.
 */
 #include <assert.h>
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -287,6 +288,70 @@ static void run_gzip(int fd_out, int fd_in) {
   }
 }
 
+/* Open the job output file, degrading gracefully when the target directory is
+ * not writable (deleted cwd, read-only mount, full disk). Returns an open fd
+ * — always >= 0, the last resort being /dev/null — and replaces *path with a
+ * malloc'd string holding the path actually used. */
+static int open_job_output(char **path, const char *jobid_str, const char *label)
+{
+  int saved_errno;
+  int fd;
+  const char *tmp;
+  const char *base;
+  char *fallback;
+  char *devnull;
+  size_t flen;
+
+  fd = open(*path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+  if (fd >= 0)
+    return fd;
+
+  saved_errno = errno;
+
+  /* Fallback 1: $TMPDIR (or /tmp) + <basename>.<jobid>. The basename comes
+   * from the label so an absolute -O path cannot reintroduce the missing
+   * directory. */
+  tmp = getenv("TMPDIR");
+  if (!tmp || !*tmp)
+    tmp = "/tmp";
+  base = strrchr(label, '/');
+  base = base ? base + 1 : label;
+  if (!base || !*base)
+    base = "lt_out";
+
+  flen = strlen(tmp) + strlen(base) + strlen(jobid_str) + 4;
+  fallback = (char *)malloc(flen);
+  if (fallback) {
+    snprintf(fallback, flen, "%s/%s.%s", tmp, base, jobid_str);
+    fprintf(stderr, "localtasker: cannot write output '%s' (%s); using '%s'\n",
+            *path, strerror(saved_errno), fallback);
+    fd = open(fallback, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (fd >= 0) {
+      free(*path);
+      *path = fallback;
+      return fd;
+    }
+    saved_errno = errno;
+    fprintf(stderr, "localtasker: cannot write output '%s' (%s); using '/dev/null'\n",
+            fallback, strerror(saved_errno));
+    free(fallback);
+  } else {
+    fprintf(stderr, "localtasker: cannot write output '%s' (%s); using '/dev/null'\n",
+            *path, strerror(saved_errno));
+  }
+
+  /* Fallback 2: /dev/null — the job still runs, its output is discarded. */
+  devnull = strdup("/dev/null");
+  if (!devnull)
+    error("cannot allocate the /dev/null fallback path");
+  free(*path);
+  *path = devnull;
+  fd = open("/dev/null", O_WRONLY);
+  if (fd < 0)
+    error("cannot open /dev/null");
+  return fd;
+}
+
 static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
   char *outfname;
   char jobid_str[100];
@@ -333,6 +398,13 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
     strcpy(outfname_full, tmpdir);
     strcat(outfname_full, outfname);
 
+    /* Open the output file. The submission directory may be gone or
+     * read-only (deleted cwd, read-only mount, full disk); that must never
+     * abort the job. open_job_output() degrades to $TMPDIR and then to
+     * /dev/null, and rewrites outfname_full to the path actually used so the
+     * server (and thus `localtasker -l` / `-c`) reports the real file. */
+    outfd = open_job_output(&outfname_full, jobid_str, label);
+
     if (command_line.gzip) {
       int p[2];
       /* We assume that all handles are closed*/
@@ -342,10 +414,6 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
       /* gzip output goes to the filename */
       /* This will be the handle other than 0,1,2 */
       /* mkstemp doesn't admit adding ".gz" to the pattern */
-      // outfd = mkstemp(outfname_full); /* stdout */
-      outfd = open(outfname_full, O_CREAT | O_WRONLY | O_TRUNC, 0644);
-      assert(outfd != -1);
-
       /* Program stdout and stderr */
       /* which go to pipe write handle */
       err = dup2(p[1], 1);
@@ -361,19 +429,21 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
       run_gzip(outfd, p[0]);
     } else {
       /* Prepare the filename */
-      // outfd = mkstemp(outfname_full); /* stdout */
-      outfd = open(outfname_full, O_CREAT | O_WRONLY | O_TRUNC, 0644);
       dup2(outfd, 1); /* stdout */
       dup2(outfd, 2); /* stderr */
       close(outfd);
     }
 
-    /* Send the filename */
+    /* Send the filename actually used */
     namesize = strlen(outfname_full) + 1;
     write(fd_send_filename, (char *)&namesize, sizeof(namesize));
     write(fd_send_filename, outfname_full, namesize);
     free(outfname_full);
   }
+  /* The locally built name is not needed any more. command_line.outfile is
+   * owned by the caller and must not be freed here. */
+  if (command_line.outfile == NULL)
+    free(outfname);
   /* Times */
   time_t starttv = get_monotonic_sec();
   write(fd_send_filename, &starttv, sizeof(starttv));

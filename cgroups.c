@@ -836,12 +836,110 @@ int cgroups_freeze_ok(int jobid, pid_t pid) {
 }
 
 /* ================================================================
+ *  cpuset 列表比较 — 运行中作业的 cpuset 只增不减（#20）
+ *
+ *  MPI 运行时在启动时读取 cpuset 决定进程绑定与拓扑视图；运行中被
+ *  拿走 CPU 会让其视图失效并挂死。增加 CPU 无害，缩小必须拒绝。
+ *  纯解析、无动态分配、无全局状态，便于单元测试。
+ * ================================================================ */
+
+/* 列表里的空白（含内核文件常见的尾部换行） */
+static int cpuset_is_space(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+/* 解析一个元素（"N" 或 "N-M"），成功返回 1 并写入 [lo,hi] */
+static int cpuset_parse_elem(const char **pp, int *lo, int *hi)
+{
+    const char *p = *pp;
+    int start = 0, end = 0;
+
+    while (cpuset_is_space(*p)) p++;
+    if (*p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') {
+        start = start * 10 + (*p - '0');
+        if (start > 1000000) return 0;      /* 溢出保护 */
+        p++;
+    }
+    end = start;
+    if (*p == '-') {
+        p++;
+        if (*p < '0' || *p > '9') return 0;
+        end = 0;
+        while (*p >= '0' && *p <= '9') {
+            end = end * 10 + (*p - '0');
+            if (end > 1000000) return 0;
+            p++;
+        }
+        if (end < start) return 0;
+    }
+    *lo = start;
+    *hi = end;
+    *pp = p;
+    return 1;
+}
+
+/* 取下一个元素：1=取到，0=列表结束，-1=语法错误 */
+static int cpuset_next(const char **cursor, int *lo, int *hi)
+{
+    const char *p = *cursor;
+
+    while (cpuset_is_space(*p)) p++;
+    if (*p == '\0') { *cursor = p; return 0; }
+    if (!cpuset_parse_elem(&p, lo, hi)) return -1;
+    while (cpuset_is_space(*p)) p++;
+    if (*p == ',') p++;
+    else if (*p != '\0') return -1;
+    *cursor = p;
+    return 1;
+}
+
+int cgroups_cpuset_covers(const char *old_list, const char *new_list)
+{
+    const char *cur;
+    int lo = 0, hi = 0, r;
+
+    /* 空 old → 没有可失去的（首次写入、继承的空 cpuset） */
+    if (!old_list || old_list[0] == '\0')
+        return 1;
+    /* old 非空而 new 为空 → 会清空，不算覆盖 */
+    if (!new_list || new_list[0] == '\0')
+        return 0;
+
+    /* 先校验两侧语法；任何解析失败都按"不覆盖"处理（安全侧） */
+    cur = old_list;
+    while ((r = cpuset_next(&cur, &lo, &hi)) == 1) ;
+    if (r < 0) return 0;
+    cur = new_list;
+    while ((r = cpuset_next(&cur, &lo, &hi)) == 1) ;
+    if (r < 0) return 0;
+
+    /* old 的每个 id 都必须出现在 new 中 */
+    cur = old_list;
+    while (cpuset_next(&cur, &lo, &hi) == 1) {
+        int id;
+        for (id = lo; id <= hi; id++) {
+            const char *ncur = new_list;
+            int nlo = 0, nhi = 0;
+            int found = 0;
+
+            while (cpuset_next(&ncur, &nlo, &nhi) == 1) {
+                if (id >= nlo && id <= nhi) { found = 1; break; }
+            }
+            if (!found) return 0;
+        }
+    }
+    return 1;
+}
+
+/* ================================================================
  *  cgroups_set_cpuset — 将 cpu_bind 分配结果写入 cgroup cpuset
  *  v1: /sys/fs/cgroup/cpuset/LOCALTASKER_<jobid>_<pid>/cpuset.cpus
  *  v2: /sys/fs/cgroup/LOCALTASKER_<jobid>_<pid>/cpuset.cpus (统一层级)
  * ================================================================ */
 #ifdef LT_CPU_BIND
-void cgroups_set_cpuset(int jobid, pid_t pid, const void *valloc)
+int cgroups_set_cpuset(int jobid, pid_t pid, const void *valloc)
 {
     cgroup_io_wait_if_busy();
 
@@ -849,49 +947,20 @@ void cgroups_set_cpuset(int jobid, pid_t pid, const void *valloc)
 
     /* 防御：分配失败时不写 cpuset（避免写空 cpuset.cpus → cgroup.procs ENOSPC） */
     if (!alloc || alloc->error || alloc->count <= 0)
-        return;
+        return 0;
 
     char *cpus_str = cpu_bind_format_cpus(alloc);
     char *mems_str = cpu_bind_format_mems(alloc);
-    char path[512];
-    char group[64];
+    int written;
 
-    if (!cpus_str) return;
+    if (!cpus_str) return 0;
 
-    cg_group_name(jobid, pid, group, sizeof(group));
-
-#ifdef CGROUP_V2
-    /* v2: 统一层级，需要先确保目录存在 */
-    snprintf(path, sizeof(path), CGROUP_DIR "/%s", group);
-    cg_mkdir(path);
-
-    snprintf(path, sizeof(path), CGROUP_DIR "/%s/cpuset.cpus", group);
-    cg_write(path, "%s", cpus_str);
-
-    if (mems_str) {
-        snprintf(path, sizeof(path), CGROUP_DIR "/%s/cpuset.mems", group);
-        cg_write(path, "%s", mems_str);
-    }
-#else
-    /* v1: 独立的 cpuset 层级，需要创建目录 */
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s", group);
-    cg_mkdir(path);
-
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cpuset.cpus", group);
-    cg_write(path, "%s", cpus_str);
-
-    if (mems_str) {
-        snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cpuset.mems", group);
-        cg_write(path, "%s", mems_str);
-    }
-
-    /* 将 PID 写入 cgroup.procs */
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cgroup.procs", group);
-    cg_write(path, "%d", (int)pid);
-#endif
+    /* 运行中作业的 cpuset 只增不减：缩小由 guarded 写入拒绝并记诊断 */
+    written = cgroups_set_cpuset_guarded(jobid, pid, cpus_str, mems_str);
 
     free(cpus_str);
     free(mems_str);
+    return written;
 }
 
 /* 读取 cgroup 文件内容到静态缓冲区，返回指针或 NULL */
@@ -908,6 +977,125 @@ static const char *cg_read_file(const char *path)
     while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == ' '))
         buf[--n] = '\0';
     return buf;
+}
+
+/* ---- cpuset 缩小护栏 ------------------------------------------------
+ * 运行中/暂停中的作业不允许被"拿走"CPU 或 NUMA 节点：MPI 运行时在启动
+ * 时读取 cpuset 构建拓扑视图，运行中缩小会让视图失效并挂死。增加无害。
+ * 读不到当前值（首次写入 / 新 cgroup）→ 放行。
+ * 诊断每条 defrag 调用至多一条，避免刷屏。
+ * ------------------------------------------------------------------ */
+static int cpuset_guard_warned;
+
+/* cgroup 里是否已经附着任务？读不到（文件不存在/空）都按"没有"处理，
+ * 即首次写入、放行。 */
+static int cg_has_tasks(const char *procs_path)
+{
+    char buf[256];
+    int fd = open(procs_path, O_RDONLY);
+    ssize_t n;
+
+    if (fd < 0) return 0;
+    n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    return n > 0;
+}
+
+void cgroups_cpuset_guard_reset(void)
+{
+    cpuset_guard_warned = 0;
+}
+
+void cgroups_cpuset_guard_warn(int jobid, const char *what,
+                               const char *old_list, const char *new_list)
+{
+    if (cpuset_guard_warned)
+        return;
+    cpuset_guard_warned = 1;
+    warning("cpuset guard: refusing to shrink job %i (%s: %s -> %s)",
+            jobid, what, old_list, new_list);
+}
+
+int cgroups_set_cpuset_guarded(int jobid, pid_t pid,
+                               const char *cpus, const char *mems)
+{
+    char group[64];
+    char path[512];
+    const char *cur;
+    int have_mems = (mems != NULL && mems[0] != '\0');
+    int guard_active;
+
+    if (!cpus || !cpus[0])
+        return 0;
+
+    cg_group_name(jobid, pid, group, sizeof(group));
+
+#ifdef CGROUP_V2
+    snprintf(path, sizeof(path), CGROUP_DIR "/%s", group);
+#else
+    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s", group);
+#endif
+    cg_mkdir(path);
+
+    /* 只有已经附着任务的 cgroup 才需要护栏。首次写入时 cgroup 是新建的
+     * （cpuset.cpus 为空，或尚未绑定任何进程）；此处的 "no tasks" 判据
+     * 不依赖内核是否让新建 cgroup 继承父级 cpuset 值。 */
+#ifdef CGROUP_V2
+    snprintf(path, sizeof(path), CGROUP_DIR "/%s/cgroup.procs", group);
+#else
+    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cgroup.procs", group);
+#endif
+    guard_active = cg_has_tasks(path);
+
+    /* 1. 先检查 cpus 与 mems 都不会缩小，再一起写 */
+    if (guard_active) {
+#ifdef CGROUP_V2
+        snprintf(path, sizeof(path), CGROUP_DIR "/%s/cpuset.cpus", group);
+#else
+        snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cpuset.cpus", group);
+#endif
+        cur = cg_read_file(path);
+        if (cur && !cgroups_cpuset_covers(cur, cpus)) {
+            cgroups_cpuset_guard_warn(jobid, "cpuset.cpus", cur, cpus);
+            return 0;
+        }
+
+        if (have_mems) {
+#ifdef CGROUP_V2
+            snprintf(path, sizeof(path), CGROUP_DIR "/%s/cpuset.mems", group);
+#else
+            snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cpuset.mems", group);
+#endif
+            cur = cg_read_file(path);
+            if (cur && !cgroups_cpuset_covers(cur, mems)) {
+                cgroups_cpuset_guard_warn(jobid, "cpuset.mems", cur, mems);
+                return 0;
+            }
+        }
+    }
+
+    /* 2. 写入 */
+#ifdef CGROUP_V2
+    snprintf(path, sizeof(path), CGROUP_DIR "/%s/cpuset.cpus", group);
+    cg_write(path, "%s", cpus);
+    if (have_mems) {
+        snprintf(path, sizeof(path), CGROUP_DIR "/%s/cpuset.mems", group);
+        cg_write(path, "%s", mems);
+    }
+#else
+    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cpuset.cpus", group);
+    cg_write(path, "%s", cpus);
+    if (have_mems) {
+        snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cpuset.mems", group);
+        cg_write(path, "%s", mems);
+    }
+
+    /* 将 PID 写入 cgroup.procs */
+    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cgroup.procs", group);
+    cg_write(path, "%d", (int)pid);
+#endif
+
+    return 1;
 }
 
 /* 解析 "0,1" 格式的 mems 字符串 → primary_node + mem_nodes 位图 */

@@ -180,7 +180,7 @@ localtasker (client)  ──Unix socket──▶  localtaskerhub (server daemon)
 4. `server_start.c` — socket path creation, `ensure_server_up()` (probe, then daemonise or fail), single-instance guard (`ensure_single_instance_kill`)
 5. `client.c` — client-side message send/recv for every action (queue, list, kill, tail, etc.)
 6. `jobs.c` — core job queue: `vec_t active_jobs` / `vec_t finished_jobs`, job lifecycle (QUEUED→RUNNING→FINISHED), slot accounting, wall-time timeout check, dependency resolution, cgroups freeze/thaw integration
-7. `execute.c` — `run_job()`: fork+exec the user command, capture exit status and timing
+7. `execute.c` — `run_job()`: fork+exec the user command, capture exit status and timing. The output file open never aborts the job: an unwritable submission directory falls back to `$TMPDIR` (or `/tmp`) and then to `/dev/null`, and the path actually used is what gets reported to the server (so `-l`/`-c` point at the real file).
 8. `sqlite.c` — SQLite3 persistence: `Jobs` table (active queue), `Finished` table (completed), `Global` table (jobid counter). Schema mirrors `struct Job`/`Result`/`Procinfo`
 9. `cgroups.c` — cgroups v1/v2: CPU quota limiting and freezer-based pause/resume. V2 selected via `-DCGROUP_V2` compile flag
 10. `runtime_limit.c` — wall-time enforcement helpers, `parse_time()` for human durations like "30s", "3.4m", "1.5H", "2d"
@@ -640,8 +640,70 @@ The `cpu-only` branch focuses on CPU binding and cgroups refinements, plus job h
 
 ## Known Issues
 
-### MPI + cpuset: dynamic cpuset changes may cause deadlock
+### MPI + cpuset: dynamic cpuset changes may cause deadlock — fixed (#20)
 
-Dynamically rewriting `cpuset.cpus` on running MPI jobs may cause deadlocks. MPI runtimes (Open MPI, MPICH) read cpuset at startup to determine process binding and topology. Changing the cpuset mid-run may leave the MPI runtime with a stale view of available CPUs, causing collective operations to hang.
+**Root cause (historical).** `cpu_bind_defrag()` rewrote `cpuset.cpus`/`cpuset.mems`
+of **running** jobs. MPI runtimes (Open MPI, MPICH) read the cpuset at startup to
+choose process binding and build their topology view; CPUs taken away mid-run
+invalidated that view and hung collective operations. Adding CPUs is harmless.
 
-**Workaround**: start the server with `--no-bind-defrag` to disable automatic defrag for MPI workloads. CPU binding allocated at job start persists correctly across forks (including `mpirun`). Use `--no-bind` if CPU binding is not needed at all.
+**Structural fix.** A running/paused job's cpuset can now only grow:
+
+- `cgroups_cpuset_covers(old, new)` (`cgroups.c`) parses Linux cpuset lists
+  (`0-3,5,7-9`) and reports whether `new` contains every id of `old`. Empty
+  `old` ("nothing to lose", e.g. a fresh cgroup) → 1; parse failure → 0.
+- Both write paths are guarded: `cgroups_set_cpuset_guarded()` (used by
+  `cgroups_set_cpuset()` and by the restart-restore path) and `io_write_cpuset()`
+  in `cpu_bind.c` (the async defrag I/O thread). A write is guarded only when
+  the job's cgroup already has a task attached (`cgroup.procs` non-empty), so a
+  brand-new cgroup — first allocation — is always allowed regardless of whether
+  the kernel pre-populates an inherited cpuset. For a live cgroup the current
+  `cpuset.cpus`/`cpuset.mems` is read; a write that would shrink is skipped
+  (old value kept) and logged as
+  `cpuset guard: refusing to shrink job N (<file>: old -> new)` in the server
+  diagnostic log — at most one line per defrag run, so no per-round spam.
+- The defrag allocator pre-checks the same condition **before** committing the
+  new allocation, so a refused reallocation rolls back the bookkeeping
+  (`alloc->os_cpus`, `cpu_owner[]`, group/node `free_count`) together with the
+  skipped cgroup write. Accounting therefore still matches the kernel — no
+  "moved on paper, still running there" state.
+- One non-defrag caller can hit the guard: `config_running()` (PAUSE → RUNNING)
+  re-allocates a job whose CPUs were freed while it was paused, and its cpuset
+  is still in the cgroup. If the new set would shrink it, the guard refuses and
+  `jobs.c` drops that allocation (`cpu_bind_free`, `cpu_alloc = NULL`), so the
+  job resumes unbound on its old cpuset rather than carrying bookkeeping for
+  CPUs the kernel never applied.
+
+First allocation of a new job is unaffected (empty cgroup file), enlargement is
+allowed, shrinking is refused. `--no-bind-defrag` stays as the bigger hammer
+("never defragment at all"), `--no-bind` still disables binding entirely.
+
+*Verification note:* there is no MPI on this host, so this is verified at logic
+level (unit test for `cgroups_cpuset_covers`, guard paths build-checked in the
+`LT_CPU_BIND` variant) plus regression of the non-MPI submit/list/cat paths.
+
+### Deferred debt (intentionally kept)
+
+Kept on purpose: both items work, and the risk of touching them exceeds the
+benefit. Listed here so a future change knows what to cover.
+
+**Negative `wall_time` encoding** — `wall_time < 0` means "paused by wall-time
+timeout"; the value is `-abs(old_limit) - 86400` where the extra 24 h is a
+cooldown offset, and the resume condition is "process CPU time ≥ |wall_time|".
+This is a magic-number encoding shared by several layers. If it is ever changed,
+the test surface is: `jobs.c` (`check_timeout`, `s_relegate_job`,
+`config_running`, the `next_run_job()` PAUSE branch), `list.c` ("requeue" vs
+"pause" display), `sqlite.c` persistence of `wall_time` (negative values must
+round-trip), `job_ops.c` (`--add-wtime`, `--requeue`, `-p`, `-c` sign handling),
+plus restart recovery (`s_add_job` / `s_read_sqlite`) and the
+`movebottom_DB()` ordering sync.
+
+**Magic time windows** — the orphan-QUEUED cleanup window (30 min), the job
+health check cadence and thresholds (10 s scan, 5 min stuck), and the default
+wall-time limit (7 days, `DEFAULT_MAX_WALL_TIME`) are literals spread over
+`server_loop()` `static` state and `jobs.c`. Hoisting them into a config table
+has little payoff. If it is done, cover: `server_loop()` cleanup timing
+(`cleanup_start`/`cleanup_done`), `s_check_running_health()` ABNORMAL
+transition and slot release, `s_check_timeouts_periodic()`, `runtime_limit.c`
+(`parse_time`, `get_max_wall_time`, `LT_MAX_WALL_TIME`) and the restart-recovery
+tests that depend on a job surviving a 30 min window.

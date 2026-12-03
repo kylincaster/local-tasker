@@ -29,8 +29,26 @@ void cgroups_v2_init(void);
 #endif
 void cgroups_v1_init(void);
 
+/* Returns 1 if new_list contains every CPU/node id of old_list, so switching
+ * from old_list to new_list cannot take anything away. NULL/empty old_list
+ * means "nothing to lose" -> 1. Parse failures -> 0 (safe: refuse). */
+int cgroups_cpuset_covers(const char *old_list, const char *new_list);
+
 #ifdef LT_CPU_BIND
-void cgroups_set_cpuset(int jobid, pid_t pid, const void *alloc);
+/* Returns 1 when the cpuset was written, 0 when refused by the shrink guard
+ * (the caller must then not keep the new allocation booked anywhere else). */
+int cgroups_set_cpuset(int jobid, pid_t pid, const void *alloc);
+/* Guarded cpuset write: refuses (and logs once) any write that would shrink
+ * the job's current cpuset.cpus / cpuset.mems. Returns 1 when written (or when
+ * there was nothing to lose), 0 when refused. Must not be called while holding
+ * the cgroup I/O lock (the I/O thread calls it directly). */
+int cgroups_set_cpuset_guarded(int jobid, pid_t pid, const char *cpus,
+                               const char *mems);
+/* Diagnostics suppression is scoped to one defrag run. */
+void cgroups_cpuset_guard_reset(void);
+/* Log one "refusing to shrink" diagnostic; at most one per defrag run. */
+void cgroups_cpuset_guard_warn(int jobid, const char *what,
+                               const char *old_list, const char *new_list);
 void cgroups_restore_all_cpu_bind(void);
 #endif
 

@@ -213,7 +213,10 @@ one is rejected by the client.
 Return immediately if the queue is full (don't wait).
 .TP
 \fB\-O\fR <\fIfilename\fR>
-Set the log filename for this job.
+Set the log filename for this job. If the target directory is not writable
+(deleted working directory, read-only mount), the output falls back to
+\fB$TMPDIR\fR (or \fB/tmp\fR), and then to \fB/dev/null\fR; the client prints a
+warning and the job log path reported by \fB\-l\fR is the one actually used.
 .SH ENVIRONMENT
 .TP
 \fBLT_SOCKET\fR

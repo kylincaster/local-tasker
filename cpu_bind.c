@@ -426,6 +426,89 @@ void cgroup_io_wait_if_busy(void)
     pthread_mutex_unlock(&cgroup_io_mutex);
 }
 
+/* ---- cpuset shrink guard helpers (#20) ----------------------------
+ * defrag 会重写运行中作业的 cpuset。MPI 运行时在启动时读取 cpuset 建立
+ * 拓扑视图，运行中被拿走 CPU 会挂死；增加 CPU 无害。
+ * 因此：先按"旧集合 → 新集合"判断是否缩小，若缩小则连同记账一起回滚，
+ * 让 in-memory 记账始终与 cgroup 里的实际 cpuset 一致。
+ * ------------------------------------------------------------------ */
+
+/* 把 CPU 数组格式化成 cpuset 字符串（复用 cpu_bind_format_cpus） */
+static char *cpus_array_to_str(const int *cpus, int count)
+{
+    struct CpuAlloc *tmp;
+    char *s;
+
+    if (count < 0) count = 0;
+    tmp = (struct CpuAlloc *)malloc(sizeof(struct CpuAlloc) +
+                                    (size_t)(count > 0 ? count : 1) * sizeof(int));
+    if (!tmp) return NULL;
+    memset(tmp, 0, sizeof(struct CpuAlloc));
+    tmp->count = count;
+    if (count > 0)
+        memcpy(tmp->os_cpus, cpus, (size_t)count * sizeof(int));
+    s = cpu_bind_format_cpus(tmp);
+    free(tmp);
+    return s;
+}
+
+/* 新分配是否拿走了旧分配的 CPU？1 = 会缩小（必须拒绝） */
+static int alloc_would_shrink(const int *old_cpus, int old_count,
+                              const struct CpuAlloc *now)
+{
+    char *old_str = cpus_array_to_str(old_cpus, old_count);
+    char *new_str = cpu_bind_format_cpus(now);
+    int shrink;
+
+    if (!old_str || !new_str)
+        shrink = 1;                 /* 无法判断 → 按安全侧拒绝 */
+    else
+        shrink = !cgroups_cpuset_covers(old_str, new_str);
+
+    free(old_str);
+    free(new_str);
+    return shrink;
+}
+
+/* 回滚 in-place 重分配：撤销新 CPU 记账，恢复旧 alloc 与旧 CPU 记账 */
+static void alloc_rollback(struct CpuAlloc *a, const int *old_cpus, int old_count,
+                           int old_quality, int old_primary, int old_mem,
+                           int old_error)
+{
+    int i;
+
+    for (i = 0; i < a->count; i++) {
+        int cpu = a->os_cpus[i];
+        int gi;
+        if (cpu < 0 || cpu >= MAX_OS_CPU) continue;
+        cpu_owner[cpu] = 0;
+        gi = cpu_to_group[cpu];
+        if (gi >= 0) {
+            sys_topology.groups[gi].free_count++;
+            sys_topology.nodes[sys_topology.groups[gi].node_id].free_count++;
+        }
+    }
+
+    a->count        = old_count;
+    a->quality      = old_quality;
+    a->primary_node = old_primary;
+    a->mem_nodes    = old_mem;
+    a->error        = old_error;
+
+    for (i = 0; i < old_count; i++) {
+        int cpu = old_cpus[i];
+        int gi;
+        a->os_cpus[i] = cpu;
+        if (cpu < 0 || cpu >= MAX_OS_CPU) continue;
+        cpu_owner[cpu] = a->jobid;
+        gi = cpu_to_group[cpu];
+        if (gi >= 0) {
+            sys_topology.groups[gi].free_count--;
+            sys_topology.nodes[sys_topology.groups[gi].node_id].free_count--;
+        }
+    }
+}
+
 /* ---- sync defrag: freeze → rebuild → realloc → cpuset → thaw (all inline) ---- */
 static void cpu_bind_defrag_run(struct defrag_work *work)
 {
@@ -434,11 +517,16 @@ static void cpu_bind_defrag_run(struct defrag_work *work)
     struct Job **jobs = work->jobs;
     struct CpuAlloc **allocs = (struct CpuAlloc **)cpu_allocs.data;
     int *skipped = (int *)calloc((size_t)count, sizeof(int));
+    int *refused = (int *)calloc((size_t)count, sizeof(int));
 
     if (n >= count) {
         free(skipped);
+        free(refused);
         return;
     }
+
+    /* 诊断抑制窗口：一次 defrag 调用至多一条 cpuset guard 警告 */
+    cgroups_cpuset_guard_reset();
 
     /* step 1: freeze quality>0 jobs */
     for (int i = n; i < count; i++) {
@@ -475,12 +563,32 @@ static void cpu_bind_defrag_run(struct defrag_work *work)
 
         if (pn >= 0 && pn < sys_topology.num_nodes &&
             sys_topology.nodes[pn].free_count >= N) {
+            int old_cpus[MAX_OS_CPU];
+            int old_count = a->count;
+            int old_quality = a->quality;
+            int old_primary = a->primary_node;
+            int old_mem = a->mem_nodes;
+            int old_error = a->error;
+
+            if (old_count > MAX_OS_CPU) old_count = MAX_OS_CPU;
+            memcpy(old_cpus, a->os_cpus, (size_t)old_count * sizeof(int));
+
             a->count   = 0;
             a->error   = 0;
             a->quality = 0;
             alloc_from_groups(N, sys_topology.nodes[pn].group_ids,
                               sys_topology.nodes[pn].num_groups, a);
             cpu_bind_post_alloc(a);
+
+            /* 运行中作业不允许被拿走 CPU：缩小则回滚记账，保持与 cgroup 一致 */
+            if (alloc_would_shrink(old_cpus, old_count, a)) {
+                alloc_rollback(a, old_cpus, old_count, old_quality,
+                               old_primary, old_mem, old_error);
+                refused[i] = 1;
+                if (jobs[i]) cgroups_thaw_job(jobs[i]);
+                continue;
+            }
+
             if (jobs[i]) {
                 cgroups_set_cpuset(a->jobid, jobs[i]->pid, a);
                 cgroups_thaw_job(jobs[i]);
@@ -492,11 +600,21 @@ static void cpu_bind_defrag_run(struct defrag_work *work)
 
     /* step 4: cross-node merge for remaining */
     for (int i = n; i < count; i++) {
-        if (skipped[i]) {
+        if (skipped[i] && !refused[i]) {
             struct CpuAlloc *a = allocs[i];
             int N = a->count;
             int pn = a->primary_node;
             int mn = a->mem_nodes;
+            int old_cpus[MAX_OS_CPU];
+            int old_count = a->count;
+            int old_quality = a->quality;
+            int old_primary = a->primary_node;
+            int old_mem = a->mem_nodes;
+            int old_error = a->error;
+
+            if (old_count > MAX_OS_CPU) old_count = MAX_OS_CPU;
+            memcpy(old_cpus, a->os_cpus, (size_t)old_count * sizeof(int));
+
             a->count   = 0;
             a->error   = 0;
             a->quality = 0;
@@ -504,6 +622,15 @@ static void cpu_bind_defrag_run(struct defrag_work *work)
             a->primary_node = pn;
             a->mem_nodes = mn;
             cpu_bind_post_alloc(a);
+
+            if (alloc_would_shrink(old_cpus, old_count, a)) {
+                alloc_rollback(a, old_cpus, old_count, old_quality,
+                               old_primary, old_mem, old_error);
+                refused[i] = 1;
+                if (jobs[i]) cgroups_thaw_job(jobs[i]);
+                continue;
+            }
+
             if (jobs[i]) {
                 cgroups_set_cpuset(a->jobid, jobs[i]->pid, a);
                 cgroups_thaw_job(jobs[i]);
@@ -511,6 +638,7 @@ static void cpu_bind_defrag_run(struct defrag_work *work)
         }
     }
     free(skipped);
+    free(refused);
 }
 
 /* ---- helpers for raw cgroup writes used by the I/O thread ---- */
@@ -616,45 +744,12 @@ static int io_thaw_v1(int jobid, pid_t pid)
 }
 #endif /* CGROUP_V2 */
 
+/* 由 I/O 线程调用：写入前经过 cgroups.c 的缩小护栏（#20）。
+ * 注意：此处不能调用 cgroups_set_cpuset()，它会等待 cgroup_io_mutex，
+ * 而本线程正持有该锁 —— 直接调用不等待的 guarded 版本。 */
 static void io_write_cpuset(int jobid, pid_t pid, const char *cpus_str, const char *mems_str)
 {
-    char path[512], group[64];
-    io_cg_group_name(jobid, pid, group, sizeof(group));
-
-#ifdef CGROUP_V2
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/%s", group);
-    mkdir(path, 0755);
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/%s/cpuset.cpus", group);
-    {
-        int fd = open(path, O_WRONLY);
-        if (fd >= 0) { write(fd, cpus_str, strlen(cpus_str)); close(fd); }
-    }
-    if (mems_str && mems_str[0]) {
-        snprintf(path, sizeof(path), "/sys/fs/cgroup/%s/cpuset.mems", group);
-        int fd = open(path, O_WRONLY);
-        if (fd >= 0) { write(fd, mems_str, strlen(mems_str)); close(fd); }
-    }
-#else
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s", group);
-    mkdir(path, 0755);
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cpuset.cpus", group);
-    {
-        int fd = open(path, O_WRONLY);
-        if (fd >= 0) { write(fd, cpus_str, strlen(cpus_str)); close(fd); }
-    }
-    if (mems_str && mems_str[0]) {
-        snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cpuset.mems", group);
-        int fd = open(path, O_WRONLY);
-        if (fd >= 0) { write(fd, mems_str, strlen(mems_str)); close(fd); }
-    }
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cgroup.procs", group);
-    {
-        char pbuf[32];
-        int len = snprintf(pbuf, sizeof(pbuf), "%d", (int)pid);
-        int fd = open(path, O_WRONLY);
-        if (fd >= 0) { write(fd, pbuf, len); close(fd); }
-    }
-#endif
+    cgroups_set_cpuset_guarded(jobid, pid, cpus_str, mems_str);
 }
 
 /* ---- I/O-only thread: self-contained data, no main-thread refs ---- */
@@ -772,6 +867,9 @@ int cpu_bind_defrag_start(void)
     /* ---- main thread: sort allocs ---- */
     qsort(allocs, (size_t)count, sizeof(struct CpuAlloc *), alloc_defrag_cmp);
 
+    /* 诊断抑制窗口：一次 defrag 调用至多一条 cpuset guard 警告 */
+    cgroups_cpuset_guard_reset();
+
     /* ---- main thread: find split point ---- */
     int n = 0;
     while (n < count && allocs[n]->quality == 0)
@@ -810,29 +908,57 @@ int cpu_bind_defrag_start(void)
 
     /* same-node reallocation for quality>0 */
     int *skipped = (int *)calloc((size_t)count, sizeof(int));
+    int *refused = (int *)calloc((size_t)count, sizeof(int));
     for (int i = n; i < count; i++) {
         struct CpuAlloc *a = allocs[i];
         int N = a->count;
         int pn = a->primary_node;
         if (pn >= 0 && pn < sys_topology.num_nodes &&
             sys_topology.nodes[pn].free_count >= N) {
+            int old_cpus[MAX_OS_CPU];
+            int old_count = a->count;
+            int old_quality = a->quality;
+            int old_primary = a->primary_node;
+            int old_mem = a->mem_nodes;
+            int old_error = a->error;
+
+            if (old_count > MAX_OS_CPU) old_count = MAX_OS_CPU;
+            memcpy(old_cpus, a->os_cpus, (size_t)old_count * sizeof(int));
+
             a->count   = 0;
             a->error   = 0;
             a->quality = 0;
             alloc_from_groups(N, sys_topology.nodes[pn].group_ids,
                               sys_topology.nodes[pn].num_groups, a);
             cpu_bind_post_alloc(a);
+
+            /* 缩小会被拒绝：记账同步回滚，且不进 I/O 工作队列（不冻结） */
+            if (alloc_would_shrink(old_cpus, old_count, a)) {
+                alloc_rollback(a, old_cpus, old_count, old_quality,
+                               old_primary, old_mem, old_error);
+                refused[i] = 1;
+            }
         } else {
             skipped[i] = 1;
         }
     }
     /* cross-node merge for remaining */
     for (int i = n; i < count; i++) {
-        if (skipped[i]) {
+        if (skipped[i] && !refused[i]) {
             struct CpuAlloc *a = allocs[i];
             int N = a->count;
             int pn = a->primary_node;
             int mn = a->mem_nodes;
+            int old_cpus[MAX_OS_CPU];
+            int old_count = a->count;
+            int old_quality = a->quality;
+            int old_primary = a->primary_node;
+            int old_mem = a->mem_nodes;
+            int old_error = a->error;
+
+            if (old_count > MAX_OS_CPU) old_count = MAX_OS_CPU;
+            memcpy(old_cpus, a->os_cpus, (size_t)old_count * sizeof(int));
+
             a->count   = 0;
             a->error   = 0;
             a->quality = 0;
@@ -840,27 +966,33 @@ int cpu_bind_defrag_start(void)
             a->primary_node = pn;
             a->mem_nodes = mn;
             cpu_bind_post_alloc(a);
+
+            if (alloc_would_shrink(old_cpus, old_count, a)) {
+                alloc_rollback(a, old_cpus, old_count, old_quality,
+                               old_primary, old_mem, old_error);
+                refused[i] = 1;
+            }
         }
     }
-    free(skipped);
 
     /* ---- main thread: build self-contained I/O work for thread ---- */
     int n_io = 0;
     for (int i = n; i < count; i++) {
-        if (jobs[i]) n_io++;
+        if (jobs[i] && !refused[i]) n_io++;
     }
+    free(skipped);
 
     struct defrag_io_work *work = malloc(sizeof(struct defrag_io_work));
-    if (!work) { free(jobs); return -1; }
+    if (!work) { free(jobs); free(refused); return -1; }
     work->count = n_io;
     work->jobs = NULL;
 
     if (n_io > 0) {
         work->jobs = calloc((size_t)n_io, sizeof(struct defrag_io_job));
-        if (!work->jobs) { free(jobs); free(work); return -1; }
+        if (!work->jobs) { free(jobs); free(refused); free(work); return -1; }
         int idx = 0;
         for (int i = n; i < count; i++) {
-            if (!jobs[i]) continue;
+            if (!jobs[i] || refused[i]) continue;
             struct defrag_io_job *e = &work->jobs[idx++];
             e->jobid    = allocs[i]->jobid;
             e->pid      = jobs[i]->pid;
@@ -870,6 +1002,7 @@ int cpu_bind_defrag_start(void)
             e->mems_str = cpu_bind_format_mems(allocs[i]);
         }
     }
+    free(refused);
     free(jobs);  /* all needed data copied, no more Job* refs */
 
     /* wait for in-flight defrag I/O, then mark busy before spawn */

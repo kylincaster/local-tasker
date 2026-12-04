@@ -11,6 +11,9 @@ localtasker-bind
 localtaskerhub-bind
 localtasker-v2-bind
 localtaskerhub-v2-bind
+# Compiled test helpers (rebuild with `make mpi_pi`)
+tools/mpi_pi
+tools/mpi_pi2
 
 # SQLite
 *.db
@@ -33,6 +36,13 @@ build/
 # Generated files
 topology.h
 topology_by*.h
+cpu_bind/topology.h
+
+# Agent/tool scratch state (session logs, local settings, code-graph databases)
+.claude/settings.local.json
+.claude/*.jsonl
+.codegraph/*.db
+.codegraph/*.log
 
 # Generated build defaults (./make.py writes this per machine, so a checkout
 # built for cgroups v2 must not leak its mode into another host's build).
@@ -42,3 +52,7 @@ build-config.mk
 # config.ini.example is the checked-in template.
 config.ini
 config.ini.bak
+
+# Legacy per-user config, superseded by [user:NAME] in config.ini. Ignored so an
+# old file left behind by an upgrade is never committed again.
+user.txt

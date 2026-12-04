@@ -160,21 +160,17 @@ make CGROUP_V2=1 LT_CPU_BIND=1  # 组合
 
 `make install` 会把两个二进制装进 `$(PREFIX)/bin`，手册页 `localtasker.1` 装进 `$(PREFIX)/share/man/man1`。仓库里附带 systemd 单元 `localtasker.service`（`ExecStart` 为 `localtaskerhub --daemon`）。
 
-**默认路径**（都能用环境变量覆盖）：
+服务端配置全部在 `config.ini`（见上节），**不再读环境变量**。剩下的环境变量只影响客户端或崩溃处理：
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `LT_SOCKET` | `$TMPDIR/socket-lt.root` | Unix 套接字 |
-| `LT_USER_PATH` | `user.txt` 所在路径 | 用户配置 |
-| `LT_LOGFILE_PATH` | `log.txt` 所在路径 | 任务日志 |
-| `LT_SQLITE_PATH` | `localtasker.db` 所在路径 | SQLite 数据库 |
-| `LT_SLOTS` | `1` | 最大并发数 |
-| `LT_MAXFINISHED` | `1000` | 最多保留多少已完成任务 |
-| `LT_MAX_WALL_TIME` | `604800`（秒，7 天） | 单任务最大运行时长 |
-| `LT_FIRST_JOBID` | `1000` | 起始任务 ID |
 | `LT_SERVER_BIN` | *（未设置）* | 客户端拉起服务端时使用的 `localtaskerhub` 路径 |
-
-也可以直接改 `defaults.h` 里的默认值。
+| `LT_SERVICE_NAME` | `intel_laptop` | 任务列表标题里显示的名字 |
+| `LT_SAVELIST` | *（未设置）* | 崩溃时转储任务列表的文件路径 |
+| `LT_ONFINISH` | *（未设置）* | 默认的 `--on-finish` 回调命令 |
+| `LT_ENV` | *（未设置）* | 收集任务环境信息的命令 |
+| `TMPDIR` | `/tmp` | 临时输出文件目录 |
 
 ## 从 Task Spooler PLUS 2.x 迁移
 
@@ -189,18 +185,19 @@ make CGROUP_V2=1 LT_CPU_BIND=1  # 组合
 
 ## 用户配置
 
-服务端启动时读取用户配置文件（路径由 `LT_USER_PATH` 指定）。格式很简单：**用户名 + 最大槽位数**。用户名通过 `getpwnam()` 自动解析为系统 UID，不用自己查。
+每个用户的限制写成 `config.ini` 里的 `[user:NAME]` 段。用户名通过 `getpwnam()` 自动解析为系统 UID，不用自己查。
 
-**user.txt 示例**：
+```ini
+[user:root]     # 必需；同时是所有未配置用户的默认模板
+slots = 10
+max_wall_time = 604800
 
+[user:john]
+slots = 4
+max_wall_time = 7200
 ```
-# <用户名> <最大槽位数>
-LT_SLOTS = 16
-john    4
-mary    2
-```
 
-root（uid=0）自动加入，拥有全部权限。
+用户设置的值不会超过对应的全局上限；没写的项从 `[user:root]` 继承；完全没有配置段的用户，连接时直接继承 `[user:root]`。
 
 运行时用 `localtasker -X`（需要 root）可以热加载配置。注意：热加载只允许**新增**用户，已有的不能删也不能改槽位。
 
@@ -272,20 +269,13 @@ Environment Variables:
   LT_SOCKET        : Unix socket path (default: $TMPDIR/socket-lt.root)
   LT_SERVER_BIN    : Path to the localtaskerhub server binary (auto-launch)
   LT_SERVICE_NAME  : Service name (default: intel_laptop)
-  LT_MAXFINISHED   : Max finished jobs in queue (default: 1000)
-  LT_MAXCONN       : Max concurrent connections (max 1000, default: 1000)
   LT_ENV           : Command to gather job info during enqueue
   LT_ONFINISH      : Default on-finish command (overridden by --on-finish)
   LT_SAVELIST      : Crash recovery file for job list
-  LT_SLOTS         : Max concurrent jobs (server start, default: 1)
-  LT_USER_PATH     : User config file path (server start)
-  LT_LOGFILE_PATH  : Job log path (server start)
-  LT_SQLITE_PATH   : SQLite DB path for logs (server start)
-  LT_FIRST_JOBID   : Initial job ID (server start, default: 1000)
-  LT_SORTJOBS      : Job queue sorting control (server start)
-  LT_MAX_WALL_TIME : Max job wall-time in seconds (server start, default: 604800)
-  LT_SERVER_BIN    : Server binary the client launches (default: auto-detect)
   TMPDIR           : Temporary Output files directory
+  (服务端配置项不是环境变量：LT_SLOTS、LT_MAX_WALL_TIME、LT_FIRST_JOBID、
+   LT_LOGFILE_PATH、LT_SQLITE_PATH、LT_MAXFINISHED、LT_MAXCONN 以及
+   [user:NAME] 限制都写在 config.ini 里)
 
 Long option actions:
   --getenv [var]              Get server environment variable

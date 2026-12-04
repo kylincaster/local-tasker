@@ -611,15 +611,14 @@ static void print_help(const char *cmd) {
   printf("  LT_SOCKET        : Unix socket path (default: $TMPDIR/socket-lt.root)\n");
   printf("  LT_SERVER_BIN    : Path to the localtaskerhub server binary (auto-launch)\n");
   printf("  LT_SERVICE_NAME  : Service name (currently: %s)\n", lt_service_name());
-  printf("  LT_MAXFINISHED   : Max finished jobs in queue (default: %d)\n", DEFAULT_MAXFINISHED);
-  printf("  LT_MAXCONN       : Max concurrent connections (max %d, default: %d)\n", MAXCONN, MAXCONN);
   printf("  LT_ENV           : Command to gather job info during enqueue\n");
   printf("  LT_ONFINISH      : Default on-finish command (overridden by --on-finish)\n");
   printf("  LT_SAVELIST      : Crash recovery file for job list\n");
-  printf("  (server settings come from config.ini, not the environment:\n");
-  printf("   LT_SLOTS, LT_MAX_WALL_TIME, LT_FIRST_JOBID, LT_LOGFILE_PATH,\n");
-  printf("   LT_SQLITE_PATH, LT_MAXFINISHED, LT_MAXCONN and [user:NAME] limits)\n");
   printf("  TMPDIR           : Temporary Output files directory\n");
+  printf("  Server settings are NOT environment variables -- they come from\n");
+  printf("  config.ini (LT_SLOTS, LT_MAX_WALL_TIME, LT_FIRST_JOBID,\n");
+  printf("  LT_LOGFILE_PATH, LT_SQLITE_PATH, LT_MAXFINISHED, LT_MAXCONN and the\n");
+  printf("  [user:NAME] limits). The hub reads it at startup; see ./config.ini.example.\n");
 
   printf("\nLong option actions:\n");
   printf("  --getenv [var]              Get server environment variable\n");

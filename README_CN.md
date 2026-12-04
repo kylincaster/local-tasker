@@ -4,7 +4,7 @@
 
 最初只是一个单用户的任务排队工具，**Kylin JIANG** 把它重构成了一个具备崩溃恢复、cgroups 资源隔离、NUMA 感知 CPU 绑定的多用户调度器，让小型共享机器也能享受 Slurm 级别的调度能力。
 
-[English](README.md)
+[English](README.md) · [来源、改名缘由与使用指南](docs/origin-and-usage.zh.md)
 
 ## 为什么选 LocalTasker？
 

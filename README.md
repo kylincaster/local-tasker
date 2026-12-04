@@ -4,7 +4,7 @@ A **multi-user job scheduler** — think of it as a lightweight Slurm for shared
 
 Originally a single-user task queue, LocalTasker has been transformed by **Kylin JIANG** into a multi-user job scheduler with crash recovery, cgroups resource isolation, and NUMA-aware CPU binding — bringing Slurm-like scheduling to small shared machines.
 
-[中文文档](README_CN.md)
+[中文文档](README_CN.md) · [Origin, rename and usage guide](docs/origin-and-usage.md)
 
 ## Why LocalTasker?
 

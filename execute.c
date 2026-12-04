@@ -6,6 +6,7 @@
 */
 #include <assert.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -292,6 +293,30 @@ static void run_gzip(int fd_out, int fd_in) {
  * not writable (deleted cwd, read-only mount, full disk). Returns an open fd
  * — always >= 0, the last resort being /dev/null — and replaces *path with a
  * malloc'd string holding the path actually used. */
+/* open_job_output() runs in the backgrounded client, whose fd 2 was closed by
+ * go_background(); a plain fprintf(stderr, ...) would vanish. Append to a small
+ * side-channel log instead so a relocated output file is still traceable after
+ * the fact (the job's own Log path also reflects it once it is known). */
+static void note_capture_problem(const char *fmt, ...)
+{
+  char path[512];
+  const char *tmp = getenv("TMPDIR");
+  FILE *fp;
+  va_list ap;
+
+  if (!tmp || !*tmp)
+    tmp = "/tmp";
+  snprintf(path, sizeof(path), "%s/lt_capture_fallback.log", tmp);
+
+  fp = fopen(path, "a");
+  if (fp == NULL)
+    return;
+  va_start(ap, fmt);
+  vfprintf(fp, fmt, ap);
+  va_end(ap);
+  fclose(fp);
+}
+
 static int open_job_output(char **path, const char *jobid_str, const char *label)
 {
   int saved_errno;
@@ -325,6 +350,10 @@ static int open_job_output(char **path, const char *jobid_str, const char *label
     snprintf(fallback, flen, "%s/%s.%s", tmp, base, jobid_str);
     fprintf(stderr, "localtasker: cannot write output '%s' (%s); using '%s'\n",
             *path, strerror(saved_errno), fallback);
+    /* The client has already backgrounded itself (go_background() closes fd 2),
+     * so the line above is invisible. Record it where it can still be found. */
+    note_capture_problem("job %s: cannot write '%s' (%s); using '%s'\n",
+                         jobid_str, *path, strerror(saved_errno), fallback);
     fd = open(fallback, O_CREAT | O_WRONLY | O_TRUNC, 0644);
     if (fd >= 0) {
       free(*path);
@@ -334,10 +363,14 @@ static int open_job_output(char **path, const char *jobid_str, const char *label
     saved_errno = errno;
     fprintf(stderr, "localtasker: cannot write output '%s' (%s); using '/dev/null'\n",
             fallback, strerror(saved_errno));
+    note_capture_problem("job %s: cannot write '%s' (%s); using /dev/null\n",
+                         jobid_str, fallback, strerror(saved_errno));
     free(fallback);
   } else {
     fprintf(stderr, "localtasker: cannot write output '%s' (%s); using '/dev/null'\n",
             *path, strerror(saved_errno));
+    note_capture_problem("job %s: cannot write '%s' (%s); using /dev/null\n",
+                         jobid_str, *path, strerror(saved_errno));
   }
 
   /* Fallback 2: /dev/null — the job still runs, its output is discarded. */

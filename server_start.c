@@ -57,6 +57,15 @@ static void server_info() {
   printf("  DB          : %s  [LT_SQLITE_PATH]\n", get_sqlite_path());
   time_repr_t r = format_time(get_max_wall_time());
   printf("  Max wall    : %.2f %c  [LT_MAX_WALL_TIME]\n", r.value, r.unit);
+#ifdef LT_DEBUG_BUILD
+  printf("\n"
+         "  *** DEBUG BUILD — non-root test channel, NOT for release ***\n"
+         "  Skipped (needs root): cgroup CPU limits, freeze/thaw pause,\n"
+         "  CPU binding, restart cgroup recovery. Jobs are NOT throttled by\n"
+         "  slots-per-core and --pause only marks state, it does not stop\n"
+         "  the process. Everything else (queue, slots, deps, labels,\n"
+         "  output/-e, kill, json/tab, sqlite, reconnect) is testable.\n");
+#endif
 }
 
 static void server_daemon() {
@@ -262,6 +271,15 @@ int ensure_server_up(void) {
     error("Error: cannot setup SO_PASSCRED");
 
   /* Try starting the server */
+#ifdef LT_DEBUG_BUILD
+  /* Debug builds are the non-root test channel: cgroups are compiled out, so
+   * no root is needed. The single-instance guard is skipped as well because it
+   * only recognises root-owned servers, and a debug server must never fight
+   * with a production one anyway (different binary, socket and DB). */
+  (void)ensure_single_instance;
+  printf("Start localtasker server as daemon (debug build, non-root)\n");
+  server_daemon();
+#else
   if (getuid() == root_UID) {
     if (command_line.only_daemon) {
       printf("Start localtasker server in only-daemon mode\n");
@@ -277,6 +295,7 @@ int ensure_server_up(void) {
     printf("Running the LocalTasker server as the ROOT user is the only "
            "allowed option.\n");
   }
+#endif
 
   res = try_connect(server_socket);
 

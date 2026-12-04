@@ -285,7 +285,16 @@ void s_hold_job(int s, int jobid, struct User *u) {
   if (p->pid != 0 && (p->user == u || u->uid == 0)) {
     if (safe_pause_job(p) == 0) {
       p->state = PAUSE;
+#ifdef LT_DEBUG_BUILD
+      /* The debug build compiles out the cgroup freezer, so the process is
+       * still running: say so instead of claiming a real pause. */
+      snprintf(buff, 255,
+               "Job [%d] marked PAUSE, but this is a debug build: the cgroup "
+               "freezer is disabled, so the process is NOT actually stopped.\n",
+               jobid);
+#else
       snprintf(buff, 255, "To pause job [%d] successfully!\n", jobid);
+#endif
     } else {
       snprintf(buff, 255, "Error: cannot pause job [%d] using kill SIGSTOP\n", jobid);
     }

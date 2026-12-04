@@ -30,6 +30,13 @@ void dump_conns_struct(FILE *out)    { (void)out; }   /* 真身 server.c:1063 */
 /* cgroups.c:832 的客户端镜像：v1 路径(cgroups.c:535-541)与 v2 路径
  * (cgroups.c:391-412) 都探测，三种构建变体下行为一致，无需变体宏。 */
 int cgroups_freeze_ok(int jobid, pid_t pid) {
+#ifdef LT_DEBUG_BUILD
+  /* A debug build creates no cgroups, so nothing will ever appear on disk and
+   * execute.c would burn its full 5-minute wait. Report "ready" at once. */
+  (void)jobid;
+  (void)pid;
+  return 1;
+#else
   char path[256];
   snprintf(path, sizeof(path),
            "/sys/fs/cgroup/freezer/" CGROUP_PATTERN "/freezer.state",
@@ -48,4 +55,5 @@ int cgroups_freeze_ok(int jobid, pid_t pid) {
     if ((pid_t)atoi(line) == pid) { found = 1; break; }
   fclose(fp);
   return found;
+#endif
 }

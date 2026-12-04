@@ -3,6 +3,7 @@
 #include "error.h"
 #include "list.h"
 #include "user.h"
+#include "version.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -84,6 +85,11 @@ static inline void cg_group_name(int jobid, pid_t pid, char *buf, size_t size) {
 /* ================================================================
  *  Internal implementations — v1 or v2, selected at compile time
  * ================================================================ */
+#ifdef LT_DEBUG_BUILD
+/* Debug builds never touch cgroups: the whole v1/v2 internal layer is skipped
+ * (it would otherwise define unused statics and clash with the no-op public
+ * interface further down). Only the pure cpuset-list helpers stay compiled. */
+#else
 #ifdef CGROUP_V2
 
 /* ---- v2 internal ---- */
@@ -91,7 +97,12 @@ static inline void cg_group_name(int jobid, pid_t pid, char *buf, size_t size) {
 void cgroups_v2_init(void) {
     FILE *fp = fopen(CGROUP_CONTROLLERS, "r");
     if (!fp) {
-        error("Cannot open %s — cgroup v2 not available", CGROUP_CONTROLLERS);
+        error("cgroup v2: cannot open %s.\n"
+              "This binary was built with CGROUP_V2=1 (cgroups " LT_MAKE_STR(LT_CG_VARIANT) "), "
+              "but this host does not provide the unified v2 hierarchy.\n"
+              "For a cgroups v1 host rebuild with a plain `make` "
+              "(no CGROUP_V2). Check with `localtasker -V`.",
+              CGROUP_CONTROLLERS);
     }
 
     char line[256];
@@ -731,9 +742,40 @@ static int cgroups_v1_cleanup_cpuset(const char *group) {
 
 #endif /* CGROUP_V2 */
 
+#endif /* !LT_DEBUG_BUILD */
+
 /* ================================================================
  *  Public interface — dispatches to v1 or v2 via #ifdef
  * ================================================================ */
+
+#ifdef LT_DEBUG_BUILD
+/* ---- DEBUG (non-root test build): cgroups are entirely disabled ----
+ *
+ * Every cgroup operation needs a writable controller, i.e. root. A debug
+ * build must run as an ordinary user, so all of it is a no-op here:
+ *   - no cgroup is created, so nothing needs cleaning up
+ *   - freeze/thaw fall back to no-ops: a paused job keeps running. Tests that
+ *     need real pause semantics must use the release build as root.
+ *   - cgroups_freeze_ok() reports "ready" immediately, because execute.c
+ *     otherwise waits up to 5 minutes for a cgroup that will never appear.
+ *   - the cpuset guard accepts everything (there is no cpuset to shrink).
+ * cgroups_cpuset_covers() below is pure string logic with no kernel access,
+ * so it stays compiled and testable in a debug build.
+ */
+
+int cgroups_is_frozen(const struct Job *p) { (void)p; return 0; }
+int cgroups_freeze_job(const struct Job *p) { (void)p; return 0; }
+int cgroups_thaw_job(const struct Job *p) { (void)p; return 0; }
+void cgroups_create_job(const struct Job *p) { (void)p; }
+void cgroups_clean_job(const struct Job *p) { (void)p; }
+void cgroups_clean_all_finished(void) {}
+int cgroups_freeze_ok(int jobid, pid_t pid) { (void)jobid; (void)pid; return 1; }
+
+/* server.c calls these at boot under #ifdef CGROUP_V2/#else; both must exist. */
+void cgroups_v1_init(void) {}
+void cgroups_v2_init(void) {}
+
+#else /* !LT_DEBUG_BUILD */
 
 int cgroups_is_frozen(const struct Job *p) {
 #ifdef CGROUP_V2
@@ -834,6 +876,8 @@ int cgroups_freeze_ok(int jobid, pid_t pid) {
     return cgroups_v1_freeze_ok(jobid, pid);
 #endif
 }
+
+#endif /* !LT_DEBUG_BUILD */
 
 /* ================================================================
  *  cpuset 列表比较 — 运行中作业的 cpuset 只增不减（#20）
@@ -941,6 +985,11 @@ int cgroups_cpuset_covers(const char *old_list, const char *new_list)
 #ifdef LT_CPU_BIND
 int cgroups_set_cpuset(int jobid, pid_t pid, const void *valloc)
 {
+#ifdef LT_DEBUG_BUILD
+    /* No cgroups exist in a debug build; nothing to bind. */
+    (void)jobid; (void)pid; (void)valloc;
+    return 0;
+#else
     cgroup_io_wait_if_busy();
 
     const struct CpuAlloc *alloc = (const struct CpuAlloc *)valloc;
@@ -961,6 +1010,7 @@ int cgroups_set_cpuset(int jobid, pid_t pid, const void *valloc)
     free(cpus_str);
     free(mems_str);
     return written;
+#endif
 }
 
 /* 读取 cgroup 文件内容到静态缓冲区，返回指针或 NULL */
@@ -1024,6 +1074,12 @@ int cgroups_set_cpuset_guarded(int jobid, pid_t pid,
     const char *cur;
     int have_mems = (mems != NULL && mems[0] != '\0');
     int guard_active;
+
+#ifdef LT_DEBUG_BUILD
+    /* No cgroup exists in a debug build, so there is no cpuset to write. */
+    (void)jobid; (void)pid; (void)cpus; (void)mems;
+    return 0;
+#endif
 
     if (!cpus || !cpus[0])
         return 0;

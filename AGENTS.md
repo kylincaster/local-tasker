@@ -18,6 +18,7 @@ imports this file.
 | Client binary | `./localtasker` |
 | Server binary | `./localtaskerhub` |
 | Version string | `git describe --tags --dirty --always` at build time; `version.h` fallback `2.8.0` |
+| Build variant report | `-DLT_CG_VARIANT` / `-DLT_BIND_VARIANT`, shown by `-V`, the hub banner and the `server start` diagnostic line |
 | Protocol version | **733** (`msg.h`) — client and server must be the same build |
 | Default socket | `/tmp/socket-lt.root` (server runs as root) |
 | Diagnostic log | `$LT_SOCKET.error` — server-only, single-line warnings, 32 MB rotation |
@@ -41,7 +42,91 @@ is absent; v1 controllers are mounted individually.
 make                                        # cgroups v1  <- deployed
 make CGROUP_V2=1                            # cgroups v2
 make CGROUP_V2=1 LT_CPU_BIND=1              # v2 + CPU binding
+make DEBUG=1                                # non-root test channel (see below)
 ```
+
+### Debug build: non-root test channel (for automated testing)
+
+`make DEBUG=1` builds `localtasker-debug` / `localtaskerhub-debug`, a channel
+for AI/automated testing that needs **no root**. It is **not a release**.
+
+| | release (`make`) | debug (`make DEBUG=1`) |
+|---|---|---|
+| binaries | `localtasker`, `localtaskerhub` | `localtasker-debug`, `localtaskerhub-debug` |
+| objects | `obj/` | `obj-debug/` |
+| needs root | yes (server) | **no** |
+| cgroups | full CPU limit + freezer | **compiled out** (all no-ops) |
+| socket | `/tmp/socket-lt.root` | `/tmp/socket-lt.debug` |
+| DB / log / users | `DEFAULT_BASE_DIR` | `/tmp/localtasker-debug/` |
+| `-V` build line | `..., release` | `..., debug (non-root test build, not for release)` |
+
+The two channels never share a socket, database or binary, so a debug run
+cannot disturb a production server.
+
+```bash
+make DEBUG=1                 # builds the debug pair, leaves ./localtasker* alone
+./tools/debug-selftest.sh    # starts a server as your user, runs ~30 checks
+```
+
+The selftest asserts that the **root-only features degrade safely** instead of
+silently pretending to work.
+
+Not testable in debug (needs root) — skipped by design, not simulated:
+
+- cgroup CPU quota (jobs are not throttled by slots-per-core)
+- freeze/thaw **pause**: `--pause` marks the job PAUSE and the reply says the
+  process is not actually stopped (no freezer)
+- CPU binding / cpuset management / defrag
+- cgroup-based restart recovery
+
+Still fully testable in debug: submission, slot accounting, dependency chains,
+labels, `-e` stderr separation, output fallback, `-l` / `-M json` / `-M tab`,
+`-c` / `-t` / `-o`, kill, exit codes, SQLite persistence, client reconnect.
+
+The hub must be started with `--daemon` (a debug client does auto-launch it);
+`tools/debug-selftest.sh` handles start/stop and clean teardown.
+
+### The binaries are NOT per-variant — check `-V` before trusting a build
+
+`obj/`, `obj-v2/`, `obj-bind/`, `obj-v2-bind/` isolate the object files, but
+**every variant links to the same `./localtasker` and `./localtaskerhub`**. So
+`make CGROUP_V2=1` silently overwrites the v1 binaries a plain `make` produced.
+
+**`make clean` does not prevent this.** Clean only removes artefacts; the
+variant is chosen by the make command line, not by leftover objects. Verified:
+
+```bash
+rm -rf obj* localtasker localtaskerhub
+make               # -> v1 (no v2 code)
+rm -rf obj*
+make CGROUP_V2=1   # -> v2, same filename
+```
+
+This caused a real outage: a v2 `./localtaskerhub` on this cgroups v1 host
+died at startup with `Cannot open /sys/fs/cgroup/cgroup.controllers`.
+
+**Therefore every binary reports its own variant.** Always check after a build:
+
+```bash
+./localtasker -V        # -> "Build: cgroups v1, cpu-bind off"
+```
+
+`make` also prints a one-line summary at the end of the build:
+
+```
+  built: localtasker localtaskerhub  [cgroups v1, cpu-bind off, objects in obj/]
+```
+
+The hub banner and the `server start` diagnostic-log line carry the same
+information, so a wrong-variant deployment is identifiable after the fact:
+
+```
+===== LocalTasker server start version=... cgroups=v1 cpu-bind=off pid=... =====
+```
+
+If `cgroups_v2_init()` cannot find `/sys/fs/cgroup/cgroup.controllers`, it now
+says so explicitly and points at `make` without `CGROUP_V2` — it is a build
+variant mismatch, not a kernel fault.
 
 `make clean` runs `killall localtaskerhub` — avoid it while a server is running.
 To rebuild without disturbing a live server:

@@ -3,6 +3,14 @@
 obj*/
 localtasker
 localtaskerhub
+localtasker-debug
+localtaskerhub-debug
+localtasker-v2
+localtaskerhub-v2
+localtasker-bind
+localtaskerhub-bind
+localtasker-v2-bind
+localtaskerhub-v2-bind
 
 # SQLite
 *.db

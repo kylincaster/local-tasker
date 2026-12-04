@@ -749,6 +749,22 @@ const char *jstate2string_user(const struct Job *p) {
     return jstate2string_user_ex(p->state, job_result_failed(p));
 }
 
+/* Single place that decides how a job's command is rendered: never NULL, and
+ * command_strip (the env/shell prefix localtasker prepends) is skipped when it
+ * still points inside the string. Used by list.c, job_ops.c and -i output. */
+const char *job_command_shown(const struct Job *p) {
+    const char *cmd;
+    size_t len;
+
+    if (p == NULL || p->command == NULL)
+        return "";
+    cmd = p->command;
+    len = strlen(cmd);
+    if (p->command_strip > 0 && (size_t)p->command_strip <= len)
+        cmd += p->command_strip;
+    return cmd;
+}
+
 /*
 void s_list_plain(int s) {
   struct Job *p;

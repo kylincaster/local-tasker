@@ -32,6 +32,40 @@ endif
 ifdef LT_CPU_BIND
 OBJDIR := $(OBJDIR)-bind
 endif
+ifdef DEBUG
+OBJDIR := $(OBJDIR)-debug
+endif
+
+# ---------- build variant, baked into the binaries ----------
+# The binaries are NOT per-variant: `make CGROUP_V2=1` overwrites the same
+# ./localtaskerhub that a plain `make` produced. `make clean` does not help --
+# the variant is decided by the make command line, not by leftover objects.
+# Baking the variant into every binary is what makes a stale/wrong-variant
+# build detectable: `localtasker -V`, the hub banner and the diagnostic-log
+# "server start" line all report it.
+CG_VARIANT := v1
+ifdef CGROUP_V2
+CG_VARIANT := v2
+endif
+BIND_VARIANT := off
+ifdef LT_CPU_BIND
+BIND_VARIANT := on
+endif
+# DEBUG builds a non-root test channel for automated (AI) testing: no cgroup
+# usage, no root requirement, separate binaries/socket/DB so it can never
+# collide with or disturb a production install. Never use for deployment.
+DEBUG_VARIANT := release
+ifdef DEBUG
+DEBUG_VARIANT := debug
+endif
+CPPFLAGS += -DLT_CG_VARIANT=$(CG_VARIANT) -DLT_BIND_VARIANT=$(BIND_VARIANT)
+ifdef DEBUG
+CPPFLAGS += -DLT_DEBUG_BUILD=1
+endif
+
+# One-line summary printed at the end of every build, so the terminal that ran
+# `make` records which variant it just produced.
+VARIANT_SUMMARY = cgroups $(CG_VARIANT), cpu-bind $(BIND_VARIANT), $(DEBUG_VARIANT) build, objects in $(OBJDIR)/
 
 COMMON_OBJS = $(OBJDIR)/sockpath.o \
 	$(OBJDIR)/msg.o \
@@ -70,15 +104,25 @@ endif
 
 CLIENT = localtasker
 SERVER = localtaskerhub
+# A debug build gets its own binaries so a `make DEBUG=1` can never overwrite
+# the production ./localtasker / ./localtaskerhub an admin installed. This is
+# the one place where variant separation is mandatory rather than cosmetic:
+# the debug variant is a different program (no cgroups, no root, own socket).
+ifdef DEBUG
+CLIENT = localtasker-debug
+SERVER = localtaskerhub-debug
+endif
 INSTALL=install -c
 
-# The binaries are not per-variant, so their mtime alone cannot prove which
-# variant produced them. Each link drops a marker inside its object directory
-# and removes the other variants' markers; a variant switch therefore always
-# re-links instead of silently keeping a binary built with other defines.
-VARIANT_MARKERS = obj/.linked obj-v2/.linked obj-bind/.linked obj-v2-bind/.linked
+# The binaries are not per-variant (except DEBUG), so their mtime alone cannot
+# prove which variant produced them. Each link drops a marker inside its object
+# directory and removes the other variants' markers; a variant switch therefore
+# always re-links instead of silently keeping a binary built with other defines.
+VARIANT_MARKERS = obj/.linked obj-v2/.linked obj-bind/.linked obj-v2-bind/.linked \
+	obj-debug/.linked
 
 all: $(CLIENT) $(SERVER)
+	@echo "  built: $(CLIENT) $(SERVER)  [$(VARIANT_SUMMARY)]"
 
 $(CLIENT): $(COMMON_OBJS) $(CLIENT_OBJS) $(OBJDIR)/.linked
 	$(CC) $(LDFLAGS) -o $(CLIENT) $(COMMON_OBJS) $(CLIENT_OBJS)
@@ -102,7 +146,8 @@ $(OBJDIR)/cJSON.o : cjson/cJSON.c | $(OBJDIR)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -MMD -MP -c $< -o $@
 
 clean:
-	rm -rf obj obj-v2 obj-bind obj-v2-bind $(CLIENT) $(SERVER)
+	rm -rf obj obj-v2 obj-bind obj-v2-bind obj-debug \
+		localtasker localtaskerhub localtasker-debug localtaskerhub-debug
 	-killall localtaskerhub
 
 install: all

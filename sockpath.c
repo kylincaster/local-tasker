@@ -19,7 +19,13 @@ int should_check_owner = 0;
 
 void create_socket_path(char **path) {
   char *tmpdir;
+#ifdef LT_DEBUG_BUILD
+  /* A debug build gets its own socket name so it can never talk to (or be
+   * mistaken for) a production server on socket-lt.root. */
+  char userid[20] = "debug";
+#else
   char userid[20] = "root";
+#endif
   int size;
 
   /* As a priority, LT_SOCKET mandates over the path creation */

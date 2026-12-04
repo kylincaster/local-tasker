@@ -13,7 +13,18 @@
 
 #include <stdlib.h>
 
+/* A debug build is a throwaway non-root test channel: it must never read or
+ * write the production database, log or user file. Defaults point into a
+ * per-user /tmp directory so `make DEBUG=1 && ./localtasker-debug ...` works
+ * out of the box without touching anything an admin installed. */
+#ifdef LT_DEBUG_BUILD
+#define DEFAULT_BASE_DIR "/tmp/localtasker-debug"
+/* Debug channels start with a generous slot budget so parallel test jobs are
+ * not throttled by an artificially small default. */
+#define DEFAULT_MAX_SLOTS 32
+#else
 #define DEFAULT_BASE_DIR "/home/kylin/Public/local-tasker"
+#endif
 #define DEFAULT_USER_PATH DEFAULT_BASE_DIR "/user.txt"
 #define DEFAULT_LOG_PATH DEFAULT_BASE_DIR "/log.txt"
 #define DEFAULT_SQLITE_PATH DEFAULT_BASE_DIR "/localtasker.db"

@@ -76,7 +76,7 @@ static int add_job_to_json_array(struct Job *p, cJSON *jobs) {
     if (field == NULL) return 0;
     cJSON_AddItemToObject(job, "state", field);
   }
-  ADD_STR("command",   p->command + p->command_strip);
+  ADD_STR("command",   job_command_shown(p));
   ADD_NUM("slots",     p->num_slots);
   if (p->user) {
     ADD_STR("user",    p->user->name);
@@ -355,7 +355,10 @@ void s_job_info(int s, int jobid) {
     if (p->state != PAUSE && is_sleep(p) == 1)
       status = " in SLEEP!";
   }
-  write(s, p->command + p->command_strip, strlen(p->command + p->command_strip));
+  {
+    const char *cmd_shown = job_command_shown(p);
+    write(s, cmd_shown, strlen(cmd_shown));
+  }
   fd_nprintf(s, 100, "\n");
   fd_nprintf(s, 100, "User: %s [%d]\n", p->user->name, p->user->uid);
   fd_nprintf(s, 100, "State: %9s PID: %-6d%s\n", jstate2string_user(p), p->pid, status);

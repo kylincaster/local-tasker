@@ -48,13 +48,26 @@ int is_sleep(const struct Job* p) {
     return (status == 'T' || status == 't');
 }
 
-static char *shorten(char *line, int len) {
-  char *newline = (char *)malloc((len + 1) * sizeof(char));
-  if (strlen(line) <= len)
-    strcpy(newline, line);
-  else {
-    snprintf(newline, len - 4, "%s", line);
-    strcat(newline, "...");
+/* Copy at most `len` characters of `line` into a fresh allocation, appending
+ * "..." when truncation happened. `len` is clamped so the truncation always has
+ * room for the marker plus the terminating NUL; NULL is treated as "". */
+static char *shorten(const char *line, int len) {
+  size_t slen;
+  char *newline;
+
+  if (line == NULL)
+    line = "";
+  if (len < 5)
+    len = 5;
+  slen = strlen(line);
+  newline = (char *)malloc((size_t)len + 1);
+  if (newline == NULL)
+    error("Malloc for shorten(%i) failed.\n", len);
+  if (slen <= (size_t)len) {
+    memcpy(newline, line, slen + 1);
+  } else {
+    memcpy(newline, line, (size_t)len - 4);
+    memcpy(newline + (size_t)len - 4, "...", 4); /* marker + NUL */
   }
   return newline;
 }
@@ -205,6 +218,7 @@ static char *print_noresult(const struct Job *p) {
   /* 20 chars should suffice for a string like "[int,int,..]&& " */
   char dependstr[1024] = "[]";
   int cmd_len;
+  char *cmd;
   jobstate = jstate2string(p->state);
 
   if (p->state == RUNNING) {
@@ -232,7 +246,8 @@ static char *print_noresult(const struct Job *p) {
 
   char *uname = (p->user != NULL)
                     ? p->user->name : "???";
-  maxlen = 4 + 1 + 10 + 1 + 20 + 1 + 8 + 1 + 25 + 1 + strlen(p->command) + 20 +
+  const char *cmd_src = job_command_shown(p);
+  maxlen = 4 + 1 + 10 + 1 + 20 + 1 + 8 + 1 + 25 + 1 + strlen(cmd_src) + 20 +
            strlen(uname) + 240 +
            strlen(output_filename); /* 20 is the margin for errors */
 
@@ -267,23 +282,22 @@ static char *print_noresult(const struct Job *p) {
   if (line == NULL)
     error("Malloc for %i failed.\n", maxlen);
 
-  cmd_len = max((strlen(p->command) + (term_width - maxlen)), 20);
-  char *cmd = shorten(p->command + p->command_strip, cmd_len);
+  cmd_len = max((int)strlen(cmd_src) + (term_width - maxlen), 20);
+  /* Single allocation, single free path: the no-label branch used to shadow
+   * this variable and leak the outer allocation on every listed job. */
+  cmd = shorten(cmd_src, cmd_len);
   if (p->label) {
     char *label = shorten(p->label, 10); 
     snprintf(line, maxlen, "%-4i %-9s %-6i %-7s %-10s %6.2f%s  %-21s | %s\n",
              p->jobid, jobstate, p->num_slots, uname, label, r.value, buf, cmd,
              output_filename);
     free(label);
-    free(cmd);
   } else {
-    char *cmd = shorten(p->command + p->command_strip, cmd_len);
-    char *label = "(..)";
     snprintf(line, maxlen, "%-4i %-9s %-6i %-7s %-10s %6.2f%s  %-21s | %s\n",
-             p->jobid, jobstate, p->num_slots, uname, label, r.value, buf, cmd,
+             p->jobid, jobstate, p->num_slots, uname, "(..)", r.value, buf, cmd,
              output_filename);
-    free(cmd);
   }
+  free(cmd);
   return line;
 }
 
@@ -291,6 +305,7 @@ static char *print_result(const struct Job *p) {
   const char *jobstate;
   int maxlen;
   char *line;
+  char *cmd;
   const char *output_filename;
   /* 20 chars should suffice for a string like "[int,int,..]&& " */
   char dependstr[1024] = "[]&&";
@@ -307,7 +322,8 @@ static char *print_result(const struct Job *p) {
 
   char *uname = (p->user != NULL)
                     ? p->user->name : "???";
-  maxlen = 4 + 1 + 10 + 1 + 20 + 1 + 8 + 1 + 25 + 1 + strlen(p->command) + 20 +
+  const char *cmd_src = job_command_shown(p);
+  maxlen = 4 + 1 + 10 + 1 + 20 + 1 + 8 + 1 + 25 + 1 + strlen(cmd_src) + 20 +
            strlen(uname) + 240 +
            strlen(output_filename); /* 20 is the margin for errors */
 
@@ -321,23 +337,21 @@ static char *print_result(const struct Job *p) {
   if (line == NULL)
     error("Malloc for %i failed.\n", maxlen);
 
-  cmd_len = max((strlen(p->command) + (term_width - maxlen)), 20);
-  char *cmd = shorten(p->command + p->command_strip, cmd_len);
+  cmd_len = max((int)strlen(cmd_src) + (term_width - maxlen), 20);
+  /* Single allocation, single free path (see print_noresult). */
+  cmd = shorten(cmd_src, cmd_len);
   if (p->label) {
     char *label = shorten(p->label, 10);
     snprintf(line, maxlen, "%-4i %-9s %-6i %-7s %-10s %6.2f%c  %-21s | %s\n",
              p->jobid, jobstate, p->num_slots, uname, label, r.value, r.unit, cmd,
              output_filename);
     free(label);
-    free(cmd);
   } else {
-    char *cmd = shorten(p->command + p->command_strip, cmd_len);
-    char *label = "(..)";
     snprintf(line, maxlen, "%-4i %-9s %-6i %-7s %-10s %6.2f%c  %-21s | %s\n",
-             p->jobid, jobstate, p->num_slots, uname, label, r.value, r.unit, cmd,
+             p->jobid, jobstate, p->num_slots, uname, "(..)", r.value, r.unit, cmd,
              output_filename);
-    free(cmd);
   }
+  free(cmd);
 
   return line;
 }
@@ -356,10 +370,7 @@ static char *plainprint_noresult(const struct Job *p) {
   output_filename = ofilename_shown(p);
   char *uname = (p->user != NULL)
                     ? p->user->name : "???";
-  const char *cmd = p->command != NULL ? p->command : "";
-  size_t cmdlen = strlen(cmd);
-  if (p->command_strip > 0 && (size_t)p->command_strip <= cmdlen)
-    cmd += p->command_strip;
+  const char *cmd = job_command_shown(p);
   maxlen = 4 + 1 + 10 + 1 + 20 + 1 + 8 + 1 + 25 + 1 + strlen(cmd) + 20 +
            strlen(uname) + 2; /* 20 is the margin for errors */
 
@@ -425,10 +436,7 @@ static char *plainprint_result(const struct Job *p) {
   output_filename = ofilename_shown(p);
 
   char *uname = (p->user != NULL) ? p->user->name : "???";
-  const char *cmd = p->command != NULL ? p->command : "";
-  size_t cmdlen = strlen(cmd);
-  if (p->command_strip > 0 && (size_t)p->command_strip <= cmdlen)
-    cmd += p->command_strip;
+  const char *cmd = job_command_shown(p);
 
   maxlen = 4 + 1 + 10 + 1 + 20 + 1 + 8 + 1 + 25 + 1 + strlen(cmd) +
            30 + strlen(uname); /* 30 is the margin for errors */
@@ -480,14 +488,15 @@ char *joblist_line_plain(const struct Job *p) {
 char *joblistdump_torun(const struct Job *p) {
   int maxlen;
   char *line;
+  const char *cmd_src = job_command_shown(p);
 
-  maxlen = 10 + strlen(p->command) + 20; /* 20 is the margin for errors */
+  maxlen = 10 + strlen(cmd_src) + 20; /* 20 is the margin for errors */
 
   line = (char *)malloc(maxlen);
   if (line == NULL)
     error("Malloc for %i failed.\n", maxlen);
 
-  snprintf(line, maxlen, "%s\n", p->command);
+  snprintf(line, maxlen, "%s\n", cmd_src);
 
   return line;
 }

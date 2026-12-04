@@ -203,7 +203,9 @@ const char *jstate2string_user_ex(enum Jobstate state, int failed) {
 /* ---- 客户端/服务端共享状态 ---- */
 
 struct CommandLine command_line;
-int term_width;
+/* 80 is the non-TTY default; get_terminal_width() overrides it, and the server
+ * clamps whatever a client sends (see server.c LIST/LIST_ALL). */
+int term_width = 80;
 
 void default_command_line(void) {
   command_line.request = c_LIST;

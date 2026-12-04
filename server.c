@@ -74,6 +74,15 @@ static void s_newjob_nok(int index);
 
 static void clean_after_client_disappeared(int socket, int index);
 
+/* A client reports its terminal width so the server can size the command
+ * column. Old, buggy or hostile clients can send anything (0, negatives, or
+ * garbage like 65535); clamp it so one LIST cannot balloon the listing. */
+static int clamp_term_width(int width) {
+  if (width < 20 || width > 1000)
+    return 80;
+  return width;
+}
+
 /* Globals */
 static struct Client_conn client_cs[MAXCONN];
 static int nconnections;
@@ -744,7 +753,7 @@ static enum Break client_read(int index) {
       }
       */
   case LIST:
-    term_width = m.u.list.term_width;
+    term_width = clamp_term_width(m.u.list.term_width);
     s_list(s, user, m.u.list.list_format, m.jobid);
 
     /* We must actively close, meaning End of Lines */
@@ -752,7 +761,7 @@ static enum Break client_read(int index) {
     remove_connection(index);
     break;
   case LIST_ALL:
-    term_width = m.u.list.term_width;
+    term_width = clamp_term_width(m.u.list.term_width);
     s_list(s, 0, m.u.list.list_format, m.jobid); // list all
 
     /* We must actively close, meaning End of Lines */

@@ -117,6 +117,11 @@ int job_result_failed(const struct Job *p);
 const char *jstate2string_user(const struct Job *p);
 /* Same, for callers that only have the enum plus the exit status. */
 const char *jstate2string_user_ex(enum Jobstate state, int failed);
+/* The command string as shown to users: NULL-safe, with command_strip skipped.
+ * A job that failed early in s_newjob(), or one restored from a DB row whose
+ * command was stored as "(null)", can have command == NULL; callers must not
+ * do strlen(p->command) or p->command + p->command_strip directly. */
+const char *job_command_shown(const struct Job *p);
 int job_is_running(int jobid);
 int job_is_holding_client(int jobid);
 /* 1 = the dependency is satisfied (terminal FINISHED/SKIPPED, or gone) */

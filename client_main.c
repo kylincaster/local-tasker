@@ -44,6 +44,8 @@ static void init_version() {
   char *lt_version = LT_MAKE_STR(LT_VERSION);
   sprintf(version,
           "LocalTasker %s - a multi-user job scheduler like slurm.\n"
+          "Build: cgroups " LT_MAKE_STR(LT_CG_VARIANT)
+          ", cpu-bind " LT_MAKE_STR(LT_BIND_VARIANT) ", " LT_BUILD_KIND "\n"
           "Copyright (C) 2007-%d  Kylin JIANG - Duc Nguyen - Lluis Batlle i "
           "Rossell\n",
           lt_version, 2026);
@@ -713,27 +715,38 @@ static void unset_getopt_env() {
 
 static void get_terminal_width() {
   struct winsize ws;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws);
-  term_width = ws.ws_col;
+  memset(&ws, 0, sizeof(ws));
+  /* ioctl fails on a non-TTY stdout (pipe, redirect, cron, systemd), leaving
+   * ws uninitialised. Never trust that: fall back to a sane default width. */
+  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
+    term_width = ws.ws_col;
+  else
+    term_width = 80;
 }
 
 /* 定位服务端二进制：LT_SERVER_BIN 环境变量 > /proc/self/exe 同目录 localtaskerhub > PATH */
 static const char *find_server_binary(void) {
   const char *env = getenv("LT_SERVER_BIN");
+#ifdef LT_DEBUG_BUILD
+  /* A debug client must launch the debug server, never a production one. */
+  const char *hub_name = "localtaskerhub-debug";
+#else
+  const char *hub_name = "localtaskerhub";
+#endif
   if (env != NULL && env[0] != '\0')
     return env;
   static char path[512];
-  ssize_t len = readlink("/proc/self/exe", path, sizeof(path) - 15);
+  ssize_t len = readlink("/proc/self/exe", path, sizeof(path) - 32);
   if (len > 0) {
     path[len] = '\0';
     char *slash = strrchr(path, '/');
     if (slash != NULL) {
-      strcpy(slash + 1, "localtaskerhub");
+      strcpy(slash + 1, hub_name);
       if (access(path, X_OK) == 0)
         return path;
     }
   }
-  return "localtaskerhub"; /* 交给 execvp 走 PATH */
+  return hub_name; /* 交给 execvp 走 PATH */
 }
 
 /* --daemon/--only-daemon 直通：客户端进程原地 exec 成服务端，
@@ -769,12 +782,25 @@ static void client_ensure_connected(void) {
     error("Error: cannot connect to the server");
   if (errno == ECONNREFUSED)
     unlink(socket_path);
+  int may_start;
+#ifdef LT_DEBUG_BUILD
+  /* Debug builds are the non-root test channel: no cgroups, no root, so the
+   * client may auto-launch the server as an ordinary user and without
+   * --start-service. Testing convenience beats the production guard here. */
+  may_start = 1;
+#else
   if (getuid() != root_UID) {
     printf("Running the LocalTasker server as the ROOT user is the only "
            "allowed option.\n");
+    may_start = 0;
   } else if (!command_line.start_service) {
     error("Server not running. Start it with 'localtasker --start-service'.");
+    may_start = 0;
   } else {
+    may_start = 1;
+  }
+#endif
+  if (may_start) {
     printf("start localtasker server\n");
     pid_t pid = fork();
     if (pid == 0) {

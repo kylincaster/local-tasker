@@ -17,9 +17,10 @@ imports this file.
 | CPU binding (`LT_CPU_BIND`) | **disabled** |
 | Client binary | `./localtasker` |
 | Server binary | `./localtaskerhub` |
-| Version string | `git describe --tags --dirty --always` at build time; `version.h` fallback `2.8.0` |
+| Version string | `git describe --tags --dirty --always` at build time; `version.h` fallback `2.9.0` |
 | Build variant report | `-DLT_CG_VARIANT` / `-DLT_BIND_VARIANT`, shown by `-V`, the hub banner and the `server start` diagnostic line |
 | Protocol version | **733** (`msg.h`) — client and server must be the same build |
+| Server config | **`config.ini`** (next to the hub binary, or `--config PATH`) |
 | Default socket | `/tmp/socket-lt.root` (server runs as root) |
 | Diagnostic log | `$LT_SOCKET.error` — server-only, single-line warnings, 32 MB rotation |
 

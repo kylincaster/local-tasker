@@ -6,7 +6,7 @@
 #define LOCALTASKER_VERSION_H
 
 #ifndef LT_VERSION
-#define LT_VERSION 2.8.0
+#define LT_VERSION 2.9.0
 #endif
 
 /* Build variant, injected by the Makefile (-DLT_CG_VARIANT / -DLT_BIND_VARIANT).

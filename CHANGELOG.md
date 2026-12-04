@@ -16,6 +16,63 @@ All notable changes to LocalTasker.
   trailing `-E` after the command is still rejected with a message pointing at
   `-e`.
 
+## [v2.9.0] — 2026-Q4
+
+### Changed — BREAKING: server configuration moved to `config.ini`
+
+All server settings now come from a single INI file read at startup, instead of
+a mix of environment variables. There is no environment-vs-file precedence:
+environment variables are no longer consulted for server configuration.
+
+```ini
+[global]
+LT_SLOTS = 16
+LT_MAX_WALL_TIME = 604800
+LT_FIRST_JOBID = 1000
+LT_LOGFILE_PATH = ./logs
+LT_SQLITE_PATH = ./localtasker.db
+LT_MAXFINISHED = 1000
+LT_MAXCONN = 128
+
+[user:root]        # required; also the template for unlisted users
+slots = 10
+max_wall_time = 604800
+```
+
+- **Action required on upgrade:** create `config.ini` next to `localtaskerhub`
+  (an example ships with the source). The server refuses to start without it —
+  it will not fall back to defaults.
+- `[global]` and `[user:root]` are mandatory and every global key must be
+  present. Unknown sections/keys, malformed lines and non-positive numbers are
+  fatal.
+- Per-user limits move from `user.txt` into `[user:NAME]` sections. A key
+  omitted there is inherited from `[user:root]`, and a user with no section at
+  all inherits `[user:root]` on connect. Values above the matching global cap
+  are clamped (and reported).
+- `--config PATH` selects an alternative file; the default is
+  `<exe dir>/config.ini`.
+- The effective configuration is printed at startup, which makes runs
+  reproducible and assertable in automated tests.
+- Removed: `user.txt`, `LT_USER_PATH`, and server-side `LT_SLOTS`,
+  `LT_MAX_WALL_TIME`, `LT_FIRST_JOBID`, `LT_LOGFILE_PATH`, `LT_SQLITE_PATH`,
+  `LT_MAXFINISHED`, `LT_MAXCONN`, `LT_SORTJOBS`.
+- Remaining environment variables are client-side or crash-handling only:
+  `LT_SOCKET`, `LT_SERVER_BIN`, `LT_SERVICE_NAME`, `LT_SAVELIST`, `LT_ONFINISH`,
+  `LT_ENV`, `TMPDIR`.
+
+### Fixed
+- The per-user `max_wall_time` now actually binds: the effective limit is
+  `min(requested, user limit, global limit)`.
+- Relative `LT_LOGFILE_PATH` / `LT_SQLITE_PATH` resolve against the config
+  file's directory, not the server's working directory (the server chdirs to
+  the socket directory, which previously put logs in the wrong place).
+- `LT_LOGFILE_PATH` pointing at a directory no longer creates a stray directory
+  in the parent; the log directory is created when missing.
+
+### Added
+- `tools/config-selftest.sh` — 24 cases covering defaults, inheritance,
+  clamping and every documented failure mode.
+
 ## [v2.8.0] — 2026-Q3
 
 ### Added

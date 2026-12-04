@@ -45,6 +45,30 @@ LocalTasker 从 [Lluís Batlle i Rossell 的 Task Spooler](https://vicerveza.hom
 - **超时自动处理**：超时任务自动暂停，加时后重新入队，不丢不挂
 - **客户端自动重连**：服务端重启后客户端自动接上，运行中的任务不受影响
 
+### 为什么改名
+
+改名不是换个皮肤，它跟着一次架构调整走，对应一次明确的提交：`8cb6f20`（“feat: split into client/server binaries and rebrand to LocalTasker”）。原来单一的 `ts` 二进制被拆成两个独立链接的二进制——`localtasker`（客户端命令行）和 `localtaskerhub`（服务端守护进程），一个用单一二进制命名的项目已经描述不了这个程序了。抛开改动清单，改名站得住脚的理由有三条：
+
+1. **语义变了。** Task Spooler 是“给一个用户用的任务排队器”；LocalTasker 是“给一台多人共用机器的任务调度器”——中央队列、按用户的槽位限制、崩溃恢复、cgroups 资源控制。继续叫 `ts`，用户会以为它还是原来那个单用户工具。
+2. **重名是真实的运维问题。** `ts` 成熟且被广泛打包，共用主机上很可能早就装着上游的正牌 `ts`——二进制同名、`TS_*` 环境变量同名、`socket-ts` 路径相同、`ts_out.*` 文件相同，两个工具会处处打架。
+3. **客户端/服务端的拆分应该从名字上看出来。** 一个是你敲的命令，一个是 root 跑的守护进程。
+
+那次提交把整个对外命名面一致地改掉了：
+
+| 旧（Task Spooler / PLUS） | 新（LocalTasker） |
+|---|---|
+| `ts` / `tsd` 二进制 | `localtasker` / `localtaskerhub` |
+| `TS_*` 环境变量 | `LT_*`（服务端设置后来挪进了 `config.ini`） |
+| `TASK_SPOOLER_*` cgroup 前缀 | `LOCALTASKER_*` |
+| `socket-ts` | `socket-lt` |
+| `ts_out.*` 输出文件 | `lt_out.*` |
+| `--lock-ts` / `--unlock-ts` | `--lock-lt` / `--unlock-lt` |
+| `ts.1` 手册页 | `localtasker.1` |
+| `task-spooler.service` systemd 单元 | `localtasker.service` |
+| `ts-guardian.*` 工具 | `lt-guardian.*` |
+
+因为所有可能共用的命名空间如今完全不相交，LocalTasker 和上游 Task Spooler 可以装在同一台机器上同时运行。
+
 ### 更新日志
 
 详见 [CHANGELOG](CHANGELOG.md)。
@@ -160,7 +184,44 @@ make CGROUP_V2=1 LT_CPU_BIND=1  # 组合
 
 `make install` 会把两个二进制装进 `$(PREFIX)/bin`，手册页 `localtasker.1` 装进 `$(PREFIX)/share/man/man1`。仓库里附带 systemd 单元 `localtasker.service`（`ExecStart` 为 `localtaskerhub --daemon`）。
 
-服务端配置全部在 `config.ini`（见上节），**不再读环境变量**。剩下的环境变量只影响客户端或崩溃处理：
+### 配置：`config.ini`
+
+服务端的全部配置都在 **`config.ini`** 里，启动时从 `localtaskerhub` 所在目录读取（可用 `--config PATH` 覆盖）。服务端配置**不读**环境变量——一个文件，一种行为。
+
+```ini
+[global]
+LT_SLOTS = 16                    # 系统级并发槽位数
+LT_MAX_WALL_TIME = 604800        # 任务墙上时间上限（秒）
+LT_FIRST_JOBID = 1000
+LT_LOGFILE_PATH = ./logs         # 目录（也可以是文件路径）
+LT_SQLITE_PATH = ./localtasker.db
+LT_MAXFINISHED = 1000            # 保留的已完成任务数
+LT_MAXCONN = 128
+
+[user:root]                      # 必需；同时也是默认模板
+slots = 10
+max_wall_time = 604800
+
+[user:kylin]
+slots = 10
+max_wall_time = 324800
+
+[user:test1]
+slots = 10                       # max_wall_time 继承自 [user:root]
+```
+
+规则：
+
+- `[global]` 和 `[user:root]` 必需，且 `[global]` 的每一项都必须存在。
+- 用户设置的值超过对应全局上限时会被截断到上限（并打印提示）。
+- `[user:NAME]` 里没写的项从 `[user:root]` 继承。
+- 完全没有配置段的用户，连接时直接继承 `[user:root]`。
+- 未知段/未知键、格式错误的行、非正整数都是致命错误：服务端宁可拒绝启动，也不替你猜。
+- 文件里的相对路径按 config 文件所在目录解析。
+
+生效的配置会在启动时打印（hub 的 `--help` 也会打印），所以每次运行都可复现、可在自动化测试中断言。
+
+**客户端侧环境变量**仍然存在：
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
@@ -259,7 +320,8 @@ mount | grep cgroup
 跑 `localtasker -h` 看完整帮助。
 
 ```
-LocalTasker 2.8.0 - a multi-user job scheduler like slurm.
+LocalTasker 2.9.0+3+g2907104 - a multi-user job scheduler like slurm.
+Build: cgroups v1, cpu-bind off, release
 Copyright (C) 2007-2026  Kylin JIANG - Duc Nguyen - Lluis Batlle i Rossell
 
 
@@ -268,14 +330,15 @@ usage: ./localtasker [action] [-nfd] [-L <lab>] [-D <id>] [cmd...]
 Environment Variables:
   LT_SOCKET        : Unix socket path (default: $TMPDIR/socket-lt.root)
   LT_SERVER_BIN    : Path to the localtaskerhub server binary (auto-launch)
-  LT_SERVICE_NAME  : Service name (default: intel_laptop)
+  LT_SERVICE_NAME  : Service name (currently: intel_laptop)
   LT_ENV           : Command to gather job info during enqueue
   LT_ONFINISH      : Default on-finish command (overridden by --on-finish)
   LT_SAVELIST      : Crash recovery file for job list
   TMPDIR           : Temporary Output files directory
-  (服务端配置项不是环境变量：LT_SLOTS、LT_MAX_WALL_TIME、LT_FIRST_JOBID、
-   LT_LOGFILE_PATH、LT_SQLITE_PATH、LT_MAXFINISHED、LT_MAXCONN 以及
-   [user:NAME] 限制都写在 config.ini 里)
+  Server settings are NOT environment variables -- they come from
+  config.ini (LT_SLOTS, LT_MAX_WALL_TIME, LT_FIRST_JOBID,
+  LT_LOGFILE_PATH, LT_SQLITE_PATH, LT_MAXFINISHED, LT_MAXCONN and the
+  [user:NAME] limits). The hub reads it at startup; see ./config.ini.example.
 
 Long option actions:
   --getenv [var]              Get server environment variable
@@ -308,7 +371,7 @@ Long option actions:
   --no-bind-defrag            Disable CPU defrag (server start)
   --n-retry [N]               Max retries if job fails within 15 sec
   --add-wtime [time]          Add/subtract job wall time (root only, negative OK)
-  --job, -J [id]              Specify job ID for command
+  --jobid, -J [id]            Specify job ID for command
   --daemon                    Run as daemon (root only)
   --start-service             Start server as system service (root only)
   --only-daemon               Run as sole daemon, kill competing root instances (root only)
@@ -340,7 +403,7 @@ Job options:
   -n              Discard output
   -O [name]       Set output filename
   -z              Gzip output
-  -e              Separate stderr into <output>.err (default: merged)
+  -e              Separate stderr into <output>.err
   -f              Run in foreground
   -d              Run after last queued job
   -D [ids]        Run after specified job IDs complete
@@ -362,4 +425,11 @@ Job options:
 
 ## 许可证
 
-详见项目中的 `COPYING` 文件。
+LocalTasker 是 Task Spooler 的衍生作品，许可证为 **GNU GPL v2**（见仓库里的 `COPYING`）。衍生作品因此仍然是 GPL v2——可以继续 fork 和修改，但分发时必须保留许可证并履行源码可得性的义务。上游版权原样保留，源码头部的写法是：
+
+```
+LocalTasker - a multi-user job scheduler like slurm.
+Copyright (C) 2007-2026 Kylin JIANG - Lluís Batlle i Rossell
+```
+
+**Lluís Batlle i Rossell** 是原版 Task Spooler 的作者，持有其版权；**Kylin JIANG** 是 LocalTasker 现在的主要作者和维护者。分发二进制时请把许可证文本和版权声明一起带上。

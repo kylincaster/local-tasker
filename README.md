@@ -45,6 +45,30 @@ LocalTasker began as a fork of [Task Spooler by Lluís Batlle i Rossell](https:/
 - **Wall-time enforcement** — auto-pause timed-out jobs, re-queue with extended deadline
 - **Client auto-reconnect** — running jobs survive server restarts
 
+### Why the name changed
+
+The rename is anchored on commit `8cb6f20` ("feat: split into client/server binaries and rebrand to LocalTasker"). The trigger was architectural: the single `ts` binary was split into two independently linked binaries — `localtasker` (client CLI) and `localtaskerhub` (server daemon) — so a name describing one binary no longer fits. Three reasons made the rename the right call:
+
+1. **Semantics changed:** Task Spooler is "a task spooler for one user"; LocalTasker is "a job scheduler for one machine shared by several users" — a central queue, per-user slot limits, crash recovery, cgroups resource control. Keeping the `ts` name would make users expect single-user Task Spooler behaviour.
+2. **Real name-collision risk:** `ts` is mature and widely packaged, so on a shared host the genuine upstream `ts` may already be installed — same binary name, same `TS_*` environment variables, same `socket-ts` path, same `ts_out.*` files. The two would step on each other constantly.
+3. **The client/server split should be visible in the names:** one binary is what you type, the other runs as root.
+
+The rebrand renamed the whole shared surface consistently:
+
+| Old (Task Spooler / PLUS) | New (LocalTasker) |
+|---|---|
+| `ts` / `tsd` binaries | `localtasker` / `localtaskerhub` |
+| `TS_*` environment variables | `LT_*` (server settings later moved to `config.ini`) |
+| `TASK_SPOOLER_*` cgroup prefix | `LOCALTASKER_*` |
+| `socket-ts` | `socket-lt` |
+| `ts_out.*` output files | `lt_out.*` |
+| `--lock-ts` / `--unlock-ts` | `--lock-lt` / `--unlock-lt` |
+| `ts.1` man page | `localtasker.1` |
+| `task-spooler.service` systemd unit | `localtasker.service` |
+| `ts-guardian.*` tools | `lt-guardian.*` |
+
+Because every shared namespace is now disjoint, LocalTasker and upstream Task Spooler can be installed and run side by side on the same machine.
+
 ### Changelog
 
 See [CHANGELOG](CHANGELOG.md).
@@ -310,7 +334,8 @@ The server checks `/proc` on `--daemon` startup: if another instance of the same
 See `man localtasker` or run `localtasker -h` for the full command reference.
 
 ```
-LocalTasker 2.8.0 - a multi-user job scheduler like slurm.
+LocalTasker 2.9.0+3+g2907104 - a multi-user job scheduler like slurm.
+Build: cgroups v1, cpu-bind off, release
 Copyright (C) 2007-2026  Kylin JIANG - Duc Nguyen - Lluis Batlle i Rossell
 
 
@@ -319,21 +344,15 @@ usage: ./localtasker [action] [-nfd] [-L <lab>] [-D <id>] [cmd...]
 Environment Variables:
   LT_SOCKET        : Unix socket path (default: $TMPDIR/socket-lt.root)
   LT_SERVER_BIN    : Path to the localtaskerhub server binary (auto-launch)
-  LT_SERVICE_NAME  : Service name (default: intel_laptop)
-  LT_MAXFINISHED   : Max finished jobs in queue (default: 1000)
-  LT_MAXCONN       : Max concurrent connections (max 1000, default: 1000)
+  LT_SERVICE_NAME  : Service name (currently: intel_laptop)
   LT_ENV           : Command to gather job info during enqueue
   LT_ONFINISH      : Default on-finish command (overridden by --on-finish)
   LT_SAVELIST      : Crash recovery file for job list
-  LT_SLOTS         : Max concurrent jobs (server start, default: 1)
-  LT_USER_PATH     : User config file path (server start)
-  LT_LOGFILE_PATH  : Job log path (server start)
-  LT_SQLITE_PATH   : SQLite DB path for logs (server start)
-  LT_FIRST_JOBID   : Initial job ID (server start, default: 1000)
-  LT_SORTJOBS      : Job queue sorting control (server start)
-  LT_MAX_WALL_TIME : Max job wall-time in seconds (server start, default: 604800)
-  LT_SERVER_BIN    : Server binary the client launches (default: auto-detect)
   TMPDIR           : Temporary Output files directory
+  Server settings are NOT environment variables -- they come from
+  config.ini (LT_SLOTS, LT_MAX_WALL_TIME, LT_FIRST_JOBID,
+  LT_LOGFILE_PATH, LT_SQLITE_PATH, LT_MAXFINISHED, LT_MAXCONN and the
+  [user:NAME] limits). The hub reads it at startup; see ./config.ini.example.
 
 Long option actions:
   --getenv [var]              Get server environment variable
@@ -366,7 +385,7 @@ Long option actions:
   --no-bind-defrag            Disable CPU defrag (server start)
   --n-retry [N]               Max retries if job fails within 15 sec
   --add-wtime [time]          Add/subtract job wall time (root only, negative OK)
-  --job, -J [id]              Specify job ID for command
+  --jobid, -J [id]            Specify job ID for command
   --daemon                    Run as daemon (root only)
   --start-service             Start server as system service (root only)
   --only-daemon               Run as sole daemon, kill competing root instances (root only)
@@ -398,7 +417,7 @@ Job options:
   -n              Discard output
   -O [name]       Set output filename
   -z              Gzip output
-  -e              Separate stderr into <output>.err (default: merged)
+  -e              Separate stderr into <output>.err
   -f              Run in foreground
   -d              Run after last queued job
   -D [ids]        Run after specified job IDs complete
@@ -420,4 +439,11 @@ Job options:
 
 ## License
 
-See the provided `COPYING` file.
+LocalTasker is licensed under the **GNU GPL v2** (see the `COPYING` file). It is a derivative work of Task Spooler, so it stays GPL v2: you can fork and modify it, but distributions must keep the license and source-availability obligations. The upstream copyright is retained — the source headers read:
+
+```
+LocalTasker - a multi-user job scheduler like slurm.
+Copyright (C) 2007-2026 Kylin JIANG - Lluís Batlle i Rossell
+```
+
+**Lluís Batlle i Rossell** wrote the original Task Spooler and holds its copyright; **Kylin JIANG** is the current primary author and maintainer of LocalTasker.

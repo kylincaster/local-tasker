@@ -21,6 +21,7 @@
 #include "server_start.h"
 #include "sockpath.h"
 #include "server.h"
+#include "config.h"
 #include "error.h"
 #include "user.h"
 #include "runtime_limit.h"
@@ -51,12 +52,8 @@ static void server_info() {
 #ifdef LT_CPU_BIND
   printf("  CPU binding : %s\n", cpu_bind_enabled() ? "ON" : "OFF");
 #endif
-  printf("  Socket      : %s  [LT_SOCKET]\n", socket_path);
-  printf("  Users       : %s  [LT_USER_PATH]\n", get_user_path());
-  printf("  Log         : %s  [LT_LOGFILE_PATH]\n", set_server_logfile());
-  printf("  DB          : %s  [LT_SQLITE_PATH]\n", get_sqlite_path());
-  time_repr_t r = format_time(get_max_wall_time());
-  printf("  Max wall    : %.2f %c  [LT_MAX_WALL_TIME]\n", r.value, r.unit);
+  printf("  Socket      : %s\n", socket_path);
+  config_dump(stdout);
 #ifdef LT_DEBUG_BUILD
   printf("\n"
          "  *** DEBUG BUILD — non-root test channel, NOT for release ***\n"

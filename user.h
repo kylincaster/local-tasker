@@ -21,6 +21,7 @@ struct User {
     char name[USER_NAME_WIDTH];
     uid_t uid;
     int max_slots;
+    int64_t max_wall_time;   /* per-user cap; from config [user:X] */
     int busy;
     int jobs;
     int queue;
@@ -38,10 +39,8 @@ void read_user_file(const char *path);
 struct User *find_user_by_uid(uid_t uid);
 struct User *get_user_by_pid(pid_t pid);
 void c_refresh_user(void);
-const char *get_user_path(void);
 const char *set_server_logfile(void);
 void write_logfile(const struct Job *p);
-int get_env(const char *env, int v0);
 const char *uid2user_name(int uid);
 int read_first_jobid_from_logfile(const char *path);
 void kill_pids(int ppid, int signal, const char *cmd);

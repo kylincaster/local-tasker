@@ -12,6 +12,7 @@
 
 #include "main.h"
 #include "defaults.h"
+#include "config.h"
 #include "runtime_limit.h"
 #include "error.h"
 #include "utils.h"
@@ -148,15 +149,8 @@ time_t get_monotonic_sec(void) {
 }
 
 time_t get_max_wall_time() {
-  const char* str = getenv("LT_MAX_WALL_TIME");
-  if (str == NULL || strlen(str) == 0) {
-    ;
-  } else {
-    int64_t max_walltime = str2int64(str);
-    if (max_walltime > 0)
-        return (time_t)max_walltime;
-  }
-  return DEFAULT_MAX_WALL_TIME;
+  /* Global wall-time cap from config [global] LT_MAX_WALL_TIME. */
+  return (time_t)config_global()->max_wall_time;
 }
 
 time_t get_work_time_by_job(const struct Job* p) { // return in seconds

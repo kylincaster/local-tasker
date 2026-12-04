@@ -79,6 +79,7 @@ struct CommandLine {
   } command;
   char *linux_cmd;
   char *label;
+  char *config_path;   /* --config PATH, overrides <exe dir>/config.ini */
   char *logfile;
   char *outfile;
   char *on_finish_cmd;

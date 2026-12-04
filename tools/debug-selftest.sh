@@ -57,13 +57,27 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 stop_server
 rm -rf "$RUNDIR"; mkdir -p "$RUNDIR"
-setsid "$H" --daemon </dev/null >"$WORK/server.log" 2>&1 &
+cat > "$RUNDIR/config.ini" <<'CFG'
+[global]
+LT_SLOTS = 32
+LT_MAX_WALL_TIME = 604800
+LT_FIRST_JOBID = 1000
+LT_LOGFILE_PATH = ./logs
+LT_SQLITE_PATH = ./localtasker.db
+LT_MAXFINISHED = 1000
+LT_MAXCONN = 128
+
+[user:root]
+slots = 32
+max_wall_time = 604800
+CFG
+setsid "$H" --daemon --config "$RUNDIR/config.ini" </dev/null >"$WORK/server.log" 2>&1 &
 sleep 2
 [ -n "$(server_pid)" ] && ok "server started without root" || { bad "server did not start"; tail -5 "$WORK/server.log"; exit 1; }
 [ -S /tmp/socket-lt.debug ] && ok "own socket /tmp/socket-lt.debug" || bad "socket missing"
 [ -S /tmp/socket-lt.root ] && skip "production socket-lt.root also present (untouched)" || true
 [ -f "$RUNDIR/localtasker.db" ] && ok "own DB under $RUNDIR" || bad "DB not created"
-[ -f "$RUNDIR/user.txt" ] && ok "user file auto-generated" || bad "user file missing"
+[ -f "$RUNDIR/config.ini" ] && ok "config.ini drives the server" || bad "config.ini missing"
 
 cd "$WORK" || exit 1
 

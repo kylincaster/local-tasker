@@ -71,7 +71,7 @@ void s_refresh_users(int s) {
     old_slots[i] = USER(i)->max_slots;
   }
 
-  read_user_file(get_user_path());
+  read_user_file(NULL);
 
   /* Verify: every existing user still present with same slots */
   int ok = 1;

@@ -4,9 +4,13 @@
 
     Please find the license in the provided COPYING file.
 
-    Build-time defaults. Override at runtime via environment variables.
-    LT_SOCKET, LT_USER_PATH, LT_LOGFILE_PATH, LT_SQLITE_PATH, LT_MAXFINISHED,
-    LT_MAX_WALL_TIME, LT_SORTJOBS, LT_SAVELIST, LT_ONFINISH, LT_SERVICE_NAME.
+    Build-time defaults.
+
+    Server configuration (slots, wall-time, log/db paths, per-user limits) lives
+    in config.ini, not in the environment — see config.h. The remaining
+    environment variables only affect the client or crash handling:
+    LT_SOCKET, LT_SERVER_BIN, LT_SERVICE_NAME, LT_SAVELIST, LT_ONFINISH,
+    LT_ENV, TMPDIR.
 */
 #ifndef DEFAULTS_H
 #define DEFAULTS_H
@@ -25,7 +29,6 @@
 #else
 #define DEFAULT_BASE_DIR "/home/kylin/Public/local-tasker"
 #endif
-#define DEFAULT_USER_PATH DEFAULT_BASE_DIR "/user.txt"
 #define DEFAULT_LOG_PATH DEFAULT_BASE_DIR "/log.txt"
 #define DEFAULT_SQLITE_PATH DEFAULT_BASE_DIR "/localtasker.db"
 #define DEFAULT_USER_LOCK_TIME 30

@@ -1,0 +1,67 @@
+/*
+    LocalTasker - a multi-user job scheduler like slurm.
+    Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
+
+    Please find the license in the provided COPYING file.
+*/
+#ifndef CONFIG_H
+#define CONFIG_H
+
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/stat.h>
+
+/* Hard limits: a config value above these is rejected, not clamped, because
+ * silently accepting nonsense hides operator mistakes. */
+#define MAX_SLOTS_LIMIT 8192
+#define MAXCONN_LIMIT 8192
+#define USER_LIMIT_NAME_MAX 256
+#define CONFIG_PATH_MAX 512
+
+/* Effective [global] settings after parsing and validation. */
+struct LtGlobalConfig {
+  int slots;                 /* LT_SLOTS: system-wide concurrent slot cap */
+  int64_t max_wall_time;     /* LT_MAX_WALL_TIME: job wall-time cap (s) */
+  int first_jobid;           /* LT_FIRST_JOBID */
+  char logfile_path[CONFIG_PATH_MAX];
+  char sqlite_path[CONFIG_PATH_MAX];
+  int max_finished;          /* LT_MAXFINISHED */
+  int max_conn;              /* LT_MAXCONN */
+};
+
+/* Per-user limits. slots / max_wall_time are -1 until resolved by inheritance. */
+struct UserLimit {
+  char name[USER_LIMIT_NAME_MAX];
+  int slots;
+  int64_t max_wall_time;
+};
+
+/* Load and validate config.ini. `explicit_path` comes from --config; NULL means
+ * "config.ini next to the executable". Exits with a message on any error. */
+int config_load(const char *explicit_path);
+
+const struct LtGlobalConfig *config_global(void);
+
+/* [user:root]: its own limits and the template for unlisted users. */
+const struct UserLimit *config_root_limit(void);
+
+/* Explicitly configured [user:NAME], or NULL. Values already have inheritance
+ * and global caps applied. */
+const struct UserLimit *config_user_limit(const char *name);
+
+int config_user_limit_count(void);
+const struct UserLimit *config_user_limit_at(int i);
+
+const char *config_path(void);
+
+/* Resolve a value from the config relative to the config file's directory. */
+const char *config_resolve_path(const char *value);
+
+/* 1 if LT_LOGFILE_PATH names a directory, 0 if it names a log file. */
+int config_logfile_path_is_dir(const char *resolved, struct stat *st);
+
+/* Print the effective configuration (used at startup so a run is reproducible
+ * and AI/automated testing can assert on it). */
+void config_dump(FILE *out);
+
+#endif /* CONFIG_H */

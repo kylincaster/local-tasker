@@ -226,6 +226,8 @@ Set the log filename for this job. If the target directory is not writable
 \fB$TMPDIR\fR (or \fB/tmp\fR), and then to \fB/dev/null\fR; the client prints a
 warning and the job log path reported by \fB\-l\fR is the one actually used.
 .SH ENVIRONMENT
+Server settings are read from \fBconfig.ini\fP, not from the environment (see
+\fBCONFIGURATION\fP). The variables below affect the client or crash handling.
 .TP
 \fBLT_SOCKET\fR
 Path to the Unix socket (default: $TMPDIR/socket\-lt.root).
@@ -239,66 +241,73 @@ Service name shown in the job list header and in the client help text
 (default: intel_laptop). The header is rendered by the server, so export the
 variable in the server environment to change it there.
 .TP
-\fBLT_NO_CPU_BIND\fR
-When set to a non-empty value, disable the CPU binding allocator in the
-server (only meaningful in builds compiled with CPU binding support).
-.TP
-\fBLT_SLOTS\fR
-Maximum number of concurrent jobs (default: 1).
-.TP
-\fBLT_USER_PATH\fR
-Path to the user configuration file.
-.TP
-\fBLT_LOGFILE_PATH\fR
-Path to the job log file.
-.TP
-\fBLT_SQLITE_PATH\fR
-Path to the SQLite database file.
-.TP
-\fBLT_MAXFINISHED\fR
-Maximum number of finished jobs kept in the queue (default: 1000).
-.TP
-\fBLT_MAX_WALL_TIME\fR
-Maximum wall-time limit for jobs (default: 10080 minutes).
-.TP
-\fBLT_SORTJOBS\fR
-Enable job queue sorting.
-.TP
 \fBLT_SAVELIST\fR
-File path for crash recovery job list dump.
+File path for the crash-recovery job list dump.
 .TP
 \fBLT_ONFINISH\fR
-Command to run after each job finishes.
+Default command to run after each job finishes.
 .TP
 \fBLT_ENV\fR
 Command to gather environment info for jobs.
 .TP
 \fBTMPDIR\fR
 Directory for temporary output files.
-.TP
-\fBLT_MAXCONN\fR
-Maximum number of concurrent client connections (default: 1000).
-.TP
-\fBLT_FIRST_JOBID\fR
-Starting job ID (default: 1000).
-.SH USER CONFIGURATION
-The user configuration file (path set by LT_USER_PATH) maps usernames to
-maximum slot counts. Format:
+.SH CONFIGURATION
+The server reads \fBconfig.ini\fP at startup, from the directory holding
+\fBlocaltaskerhub\fR, or from the path given with \fB\-\-config PATH\fR.
+Environment variables are not consulted for these settings.
 .PP
 .RS 4
-\fB# <username> <max_slots>\fP
-.br
-\fBLT_SLOTS = 16\fP
-.br
-\fBjohn    4\fP
-.br
-\fBmary    2\fP
+.nf
+[global]
+LT_SLOTS = 16
+LT_MAX_WALL_TIME = 604800
+LT_FIRST_JOBID = 1000
+LT_LOGFILE_PATH = ./logs
+LT_SQLITE_PATH = ./localtasker.db
+LT_MAXFINISHED = 1000
+LT_MAXCONN = 128
+
+[user:root]
+slots = 10
+max_wall_time = 604800
+
+[user:kylin]
+slots = 10
+max_wall_time = 324800
+.fi
 .RE
 .PP
-Usernames are resolved to UIDs via getpwnam(3). Root (uid=0) is always
-available with full control. The config can be refreshed at runtime with
-\fBlocaltasker -X\fP (root only); refresh only allows adding users, not removing or
-changing existing ones.
+\fB[global]\fR and \fB[user:root]\fR are required, and every global key must
+be present. \fB[user:root]\fR holds the root user's limits and doubles as the
+template for users without their own section. A user value above the matching
+global cap is clamped to it. A key omitted from \fB[user:NAME]\fR is inherited
+from \fB[user:root]\fR, and a user with no section at all inherits it on
+connect. Unknown sections or keys, malformed lines and non-positive numbers
+abort startup rather than falling back to a default. Relative paths resolve
+against the directory holding \fBconfig.ini\fP.
+.PP
+The effective configuration is printed at startup.
+.SH USER CONFIGURATION
+Per-user limits are \fB[user:NAME]\fR sections in \fBconfig.ini\fP. Usernames
+are resolved to UIDs via getpwnam(3), so UIDs never need to be listed.
+.PP
+.RS 4
+.nf
+[user:root]
+slots = 10
+max_wall_time = 604800
+
+[user:john]
+slots = 4
+.fi
+.RE
+.PP
+A user value never exceeds the corresponding \fB[global]\fR cap. Omitted keys
+are inherited from \fB[user:root]\fR, and users with no section inherit all of
+it. The configuration can be refreshed at runtime with
+\fBlocaltasker \-X\fP (root only); refresh only allows adding users, not
+removing or shrinking them.
 .SH FILES
 .TP
 \fB/tmp/socket\-lt.root\fR

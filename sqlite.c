@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "defaults.h"
+#include "config.h"
 #include "main.h"
 #include "user.h"
 #include "sqlite.h"
@@ -15,13 +16,11 @@ sqlite3 *db = NULL;
 char sql[1024*16] = "";
 
 const char *get_sqlite_path() {
-  char *str;
-  str = getenv("LT_SQLITE_PATH");
+  const char *str = config_resolve_path(config_global()->sqlite_path);
   if (str == NULL || strlen(str) == 0) {
     return DEFAULT_SQLITE_PATH;
-  } else {
-    return str;
   }
+  return str;
 }
 
 static void copy_with_nullcheck(char **dst, char *src) {

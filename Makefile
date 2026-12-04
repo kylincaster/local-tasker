@@ -73,6 +73,7 @@ COMMON_OBJS = $(OBJDIR)/sockpath.o \
 	$(OBJDIR)/error.o \
 	$(OBJDIR)/utils.o \
 	$(OBJDIR)/runtime_limit.o \
+	$(OBJDIR)/config.o \
 	$(OBJDIR)/signals.o
 
 CLIENT_OBJS = $(OBJDIR)/client_main.o \

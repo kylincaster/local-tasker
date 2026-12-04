@@ -616,13 +616,9 @@ static void print_help(const char *cmd) {
   printf("  LT_ENV           : Command to gather job info during enqueue\n");
   printf("  LT_ONFINISH      : Default on-finish command (overridden by --on-finish)\n");
   printf("  LT_SAVELIST      : Crash recovery file for job list\n");
-  printf("  LT_SLOTS         : Max concurrent jobs (server start, default: 1)\n");
-  printf("  LT_USER_PATH     : User config file path (server start)\n");
-  printf("  LT_LOGFILE_PATH  : Job log path (server start)\n");
-  printf("  LT_SQLITE_PATH   : SQLite DB path for logs (server start)\n");
-  printf("  LT_FIRST_JOBID   : Initial job ID (server start, default: 1000)\n");
-  printf("  LT_SORTJOBS      : Job queue sorting control (server start)\n");
-  printf("  LT_MAX_WALL_TIME : Max job wall-time in seconds (server start, default: %d)\n", DEFAULT_MAX_WALL_TIME);
+  printf("  (server settings come from config.ini, not the environment:\n");
+  printf("   LT_SLOTS, LT_MAX_WALL_TIME, LT_FIRST_JOBID, LT_LOGFILE_PATH,\n");
+  printf("   LT_SQLITE_PATH, LT_MAXFINISHED, LT_MAXCONN and [user:NAME] limits)\n");
   printf("  TMPDIR           : Temporary Output files directory\n");
 
   printf("\nLong option actions:\n");

@@ -367,14 +367,16 @@ Special states: HOLDING_CLIENT (queue full), DELINK (client disconnected)
 
 ### User auth & slots
 
-The server reads a user config file (path from `LT_USER_PATH` or env var) that maps usernames to max slot counts. Usernames are resolved to UIDs via `getpwnam()`. Users are stored in a dynamic `vec_t users_vec` with `struct User` entries. `SO_PEERCRED` on the Unix socket identifies the caller — the server looks up the peer's UID in the user vec. Root (UID 0) has full control. Each user gets a slot budget; jobs specify required slots via `-N`. The client rejects `-N < 1` before it ever contacts the server (`client_main.c`, the `-N` branch of `parse_opts()`); `normalize_num_slots()` (`jobs.c:253`) is only a server-side guard that clamps jobs submitted by stale or foreign clients to at least one slot.
+The server reads per-user limits from `[user:NAME]` sections of `config.ini` (see **Configuration** below). Usernames are resolved to UIDs via `getpwnam()`. Users are stored in a dynamic `vec_t users_vec` with `struct User` entries. `SO_PEERCRED` on the Unix socket identifies the caller — the server looks up the peer's UID in the user vec. Root (UID 0) has full control. Each user gets a slot budget; jobs specify required slots via `-N`. The client rejects `-N < 1` before it ever contacts the server (`client_main.c`, the `-N` branch of `parse_opts()`); `normalize_num_slots()` (`jobs.c:253`) is only a server-side guard that clamps jobs submitted by stale or foreign clients to at least one slot.
 
-**user.txt format**:
-```
-# <username> <max_slots>
-#LT_SLOTS = 16         # global default (can be overridden per-user)
-john    4
-mary    2
+**config.ini user sections**:
+```ini
+[user:root]        # required; its limits are also the default template
+slots = 10
+max_wall_time = 604800
+
+[user:john]
+slots = 4          # max_wall_time omitted -> inherited from [user:root]
 ```
 
 ### CPU Binding (LT_CPU_BIND)
@@ -401,9 +403,48 @@ Build with `make CGROUP_V2=1` for cgroups v2, or just `make` for v1 (default). P
 - v1: `/sys/fs/cgroup/cpu/` + `/sys/fs/cgroup/freezer/`
 - v2: `/sys/fs/cgroup/` (unified hierarchy, `cpu.max` + `cgroup.freeze`)
 
-### Environment variables
+### Configuration (`config.ini`)
 
-Key overrides: `LT_SOCKET`, `LT_SLOTS`, `LT_USER_PATH`, `LT_LOGFILE_PATH`, `LT_SQLITE_PATH`, `LT_MAXFINISHED`, `LT_MAX_WALL_TIME`, `LT_SORTJOBS`, `LT_SAVELIST`, `LT_ONFINISH`.
+All **server** configuration lives in `config.ini`, loaded by `config_load()`
+(`config.c`) from the executable's directory, or from `--config PATH`.
+
+```ini
+[global]
+LT_SLOTS = 16              # system-wide concurrent slots
+LT_MAX_WALL_TIME = 604800  # job wall-time cap (s); auto-pause/requeue on expiry
+LT_FIRST_JOBID = 1000
+LT_LOGFILE_PATH = ./logs   # directory, or a file path (parent dir is the logdir)
+LT_SQLITE_PATH = ./localtasker.db
+LT_MAXFINISHED = 1000
+LT_MAXCONN = 128
+
+[user:root]                # required; also the template for unlisted users
+slots = 10
+max_wall_time = 604800
+```
+
+Loading rules, all enforced in `config.c`:
+
+- `[global]` and `[user:root]` are mandatory; every `[global]` key must exist.
+  Missing pieces abort startup — there is no silent defaulting.
+- A user value above the matching global cap is clamped (and printed).
+- A key absent from `[user:NAME]` is inherited from `[user:root]`; a user with no
+  section at all gets `[user:root]`'s limits when they connect (`server.c`, the
+  accept path).
+- Unknown sections/keys, `key` without `=`, and non-positive integers are fatal.
+- Relative paths resolve against the **config file's** directory (absolutised
+  with `realpath`), because `server_main()` chdirs to the socket directory.
+- `LT_LOGFILE_PATH` is a directory when it exists as one, or when it has no
+  extension; otherwise it is a log file and its parent becomes `logdir`
+  (`config_logfile_path_is_dir`, `initialize_log_dir` in `server.c`).
+
+The effective configuration is dumped at startup (`config_dump`) so a run is
+reproducible and assertable.
+
+**Environment variables** are deliberately not consulted for server settings.
+What remains is client-side or crash-handling only: `LT_SOCKET`,
+`LT_SERVER_BIN`, `LT_SERVICE_NAME`, `LT_SAVELIST`, `LT_ONFINISH`, `LT_ENV`,
+`TMPDIR`.
 
 Client-only: `LT_SERVER_BIN` — path to the `localtaskerhub` binary the client launches (see `find_server_binary()` in `client_main.c`).
 
@@ -528,7 +569,7 @@ When the server dies (crash / reboot / kill), the **client processes survive** b
 ```
 server_main()
   │
-  ├─ 1. Bind Unix socket, init users, read user.txt
+  ├─ 1. Load+validate config.ini, bind socket, build user table from config
   ├─ 2. cgroups_clean_all_finished()      # remove stale cgroup dirs
   ├─ 3. cgroups_v1_init() / v2_init()     # verify cgroup controllers accessible
   ├─ 4. cpu_bind_init()                   # build topology index, reset cpu_owner[]

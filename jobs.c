@@ -19,6 +19,7 @@
 #include "cjson/cJSON.h"
 
 #include "defaults.h"
+#include "config.h"
 #include "main.h"
 #include "user.h"
 #include "vec.h"
@@ -924,7 +925,14 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
     p->depend_on = 0;
 
     if (p->state != DELINK) {
+        /* Effective wall-time cap: min(the user's request, this user's limit,
+         * the global limit). The per-user limit comes from config [user:NAME]
+         * and was already clamped to the global value at load time. */
         p->wall_time = get_max_wall_time();
+        if (p->user != NULL && p->user->max_wall_time > 0 &&
+            p->user->max_wall_time < p->wall_time) {
+            p->wall_time = p->user->max_wall_time;
+        }
         // printf("wall time = %d\n", m->u.newjob.wall_time);
         if (p->wall_time > m->u.newjob.wall_time) {
             p->wall_time = m->u.newjob.wall_time;
@@ -1275,19 +1283,9 @@ int next_run_job(void) {
     return dispatched;
 }
 
-/* Returns 1000 if no limit, The limit otherwise. */
+/* How many finished jobs to retain, from config [global] LT_MAXFINISHED. */
 static int get_max_finished_jobs() {
-    char *limit;
-
-    limit = getenv("LT_MAXFINISHED");
-    if (limit == NULL) {
-        return DEFAULT_MAXFINISHED;
-    }
-    int num = abs(atoi(limit));
-    if (num < 1) {
-        num = DEFAULT_MAXFINISHED;
-    }
-    return num;
+    return config_global()->max_finished;
 }
 
 

@@ -117,21 +117,54 @@ make clean                # Remove objects and both binaries
 
 `make install` installs both binaries to `$(PREFIX)/bin` plus `localtasker.1` to `$(PREFIX)/share/man/man1`. A systemd unit is provided as `localtasker.service` (it runs `localtaskerhub --daemon`).
 
-**Default paths** (override via environment variables):
+### Configuration: `config.ini`
+
+All server settings live in **`config.ini`**, read at startup from the directory
+holding `localtaskerhub` (override with `--config PATH`). Environment variables
+are **not** consulted for server configuration — one file, one behaviour.
+
+```ini
+[global]
+LT_SLOTS = 16                    # system-wide concurrent slots
+LT_MAX_WALL_TIME = 604800        # job wall-time cap, seconds
+LT_FIRST_JOBID = 1000
+LT_LOGFILE_PATH = ./logs         # directory (or a file path)
+LT_SQLITE_PATH = ./localtasker.db
+LT_MAXFINISHED = 1000            # finished jobs retained
+LT_MAXCONN = 128
+
+[user:root]                      # required; also the default template
+slots = 10
+max_wall_time = 604800
+
+[user:kylin]
+slots = 10
+max_wall_time = 324800
+
+[user:test1]
+slots = 10                       # max_wall_time inherited from [user:root]
+```
+
+Rules:
+
+- `[global]` and `[user:root]` are required, and every `[global]` key must be present.
+- A user value above the matching global cap is **clamped** to it (and reported).
+- A key missing from `[user:NAME]` is inherited from `[user:root]`.
+- A user with no section at all inherits `[user:root]` when they connect.
+- Unknown sections/keys, malformed lines and non-positive numbers are **fatal**:
+  the server refuses to start rather than guessing.
+- Relative paths in the file resolve against the config file's directory.
+
+The effective configuration is printed at startup (and by `--help` on the hub),
+so a run is reproducible and assertable in automated tests.
+
+**Client-side environment variables** still exist:
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `LT_SOCKET` | `$TMPDIR/socket-lt.root` | Unix socket |
-| `LT_USER_PATH` | `/home/kylin/Public/local-tasker/user.txt` | User config |
-| `LT_LOGFILE_PATH` | `/home/kylin/Public/local-tasker/log.txt` | Job log |
-| `LT_SQLITE_PATH` | `/home/kylin/Public/local-tasker/localtasker.db` | SQLite database |
-| `LT_SLOTS` | `1` | Max concurrent jobs |
-| `LT_MAXFINISHED` | `1000` | Max finished jobs |
-| `LT_MAX_WALL_TIME` | `604800` (seconds, 7 days) | Max wall-time limit |
-| `LT_FIRST_JOBID` | `1000` | Starting job ID |
 | `LT_SERVER_BIN` | *(unset)* | Path to the `localtaskerhub` binary the client launches |
-
-Edit `defaults.h` to change the built-in defaults.
+| `LT_SERVICE_NAME` | `intel_laptop` | Name shown in the job list header |
 
 ## Migrating from Task Spooler PLUS 2.x
 
@@ -146,18 +179,21 @@ Edit `defaults.h` to change the built-in defaults.
 
 ## User Configuration
 
-The server reads a user config file (path from `LT_USER_PATH`) mapping **usernames** to **max slot counts**. Usernames are resolved to Linux UIDs via `getpwnam()` — no need to manually specify UIDs.
+Per-user limits are `[user:NAME]` sections in `config.ini`. Usernames are
+resolved to Linux UIDs via `getpwnam()`, so no UIDs need to be listed.
 
-**user.txt** format:
+```ini
+[user:root]     # required; also the default for unlisted users
+slots = 10
+max_wall_time = 604800
 
+[user:john]
+slots = 4
+max_wall_time = 7200
 ```
-# <username> <max_slots>
-LT_SLOTS = 16
-john    4
-mary    2
-```
 
-Root (uid=0) is automatically added with full control.
+A user value never exceeds the corresponding `[global]` cap. Omitted keys are
+inherited from `[user:root]`, and users with no section inherit all of it.
 
 The config can be refreshed at runtime via `localtasker -X` (root only). The refresh only allows **adding** new users — existing users cannot be removed or have their slots changed.
 

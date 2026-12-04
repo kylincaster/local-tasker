@@ -16,6 +16,7 @@
 #include "signals.h"
 #include "server_start.h"
 #include "error.h"
+#include "config.h"
 
 static char version[1024];
 
@@ -41,6 +42,7 @@ static void print_help(const char *cmd) {
          "you:\nrun your jobs with the client \"localtasker\" instead of calling localtaskerhub "
          "directly.\n\n");
   printf("Options:\n");
+  printf("  --config PATH   Use PATH instead of <exe dir>/config.ini\n");
   printf("  --daemon        Start the server as a daemon and return\n");
   printf("  --only-daemon   Start as sole daemon, killing competing root "
          "instances\n");
@@ -56,6 +58,7 @@ static struct option longOptions[] = {{"daemon", no_argument, NULL, 0},
                                       {"start-service", no_argument, NULL, 0},
                                       {"no-bind", no_argument, NULL, 0},
                                       {"no-bind-defrag", no_argument, NULL, 0},
+                                      {"config", required_argument, NULL, 'C'},
                                       {"help", no_argument, NULL, 'h'},
                                       {NULL, 0, NULL, 0}};
 
@@ -64,7 +67,7 @@ static void parse_server_opts(int argc, char **argv) {
   int optionIdx = 0;
 
   while (1) {
-    c = getopt_long(argc, argv, ":Vh", longOptions, &optionIdx);
+    c = getopt_long(argc, argv, ":VhC:", longOptions, &optionIdx);
 
     if (c == -1)
       break;
@@ -84,6 +87,9 @@ static void parse_server_opts(int argc, char **argv) {
       } else {
         error("Error: invalid option %s", longOptions[optionIdx].name);
       }
+      break;
+    case 'C':
+      command_line.config_path = optarg;
       break;
     case 'V':
       print_version();
@@ -111,6 +117,9 @@ int main(int argc, char **argv) {
   process_type = SERVER; /* early: startup errors also go to $LT_SOCKET.error */
   default_command_line();
   parse_server_opts(argc, argv);
+  /* Configuration must be loaded and validated before anything reads a limit
+   * or builds the user table. Any problem here aborts with a clear message. */
+  config_load(command_line.config_path);
   /* R1: the server can no longer inherit SIGPIPE being ignored from a client
    * fork, so it has to ignore it itself. */
   ignore_sigpipe();

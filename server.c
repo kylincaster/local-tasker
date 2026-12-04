@@ -34,12 +34,14 @@
 #endif
 
 #include <unistd.h>
+#include <pwd.h>
 
 #include "main.h"
 #include "user.h"
 #include "vec.h"
 
 #include "defaults.h"
+#include "config.h"
 #include "server.h"
 #include "jobs.h"
 #include "error.h"
@@ -135,23 +137,56 @@ static void sigterm_handler(int n) {
   exit(EXIT_FAILURE); // sig = 1
 }
 
-static void set_default_maxslots() {
-  char *str;
-
-  str = getenv("LT_SLOTS");
-  if (str != NULL) {
-    int slots;
-    slots = abs(atoi(str));
-    s_set_max_slots(0, slots);
-  }
-}
-
 static void set_socket_model(const char *path) { chmod(path, 0777); }
 
+/* logdir is the directory holding the job log file, taken from the config.
+ * LT_LOGFILE_PATH may name a file or a directory; a directory is used as-is,
+ * a file contributes its parent directory. The directory is created when
+ * missing so a fresh install works without manual setup. */
 static void initialize_log_dir() {
-  char *tmpdir = getenv("TMPDIR") == NULL ? "/tmp" : getenv("TMPDIR");
-  logdir = malloc(strlen(tmpdir) + 1);
-  strcpy(logdir, tmpdir);
+  const struct LtGlobalConfig *cfg = config_global();
+  const char *p = config_resolve_path(cfg->logfile_path);
+  const char *slash;
+  struct stat st;
+  size_t n;
+
+  logdir = malloc(1024);
+  if (logdir == NULL)
+    error("cannot allocate the log directory");
+
+  /* Resolve to an absolute path, then decide whether it names the log directory
+   * itself or the log file (in which case the logdir is its parent). */
+  if (config_logfile_path_is_dir(p, &st)) {
+    snprintf(logdir, 1024, "%s", p);
+  } else {
+    slash = p != NULL ? strrchr(p, '/') : NULL;
+    if (slash != NULL && slash != p) {
+      n = (size_t)(slash - p);
+      if (n >= 1024) n = 1023;
+      memcpy(logdir, p, n);
+      logdir[n] = '\0';
+    } else {
+      snprintf(logdir, 1024, ".");
+    }
+  }
+
+  /* mkdir -p, best effort: an existing directory is fine. */
+  {
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", logdir);
+    for (char *q = tmp + 1; *q; q++) {
+      if (*q != '/') continue;
+      *q = '\0';
+      if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+        warning("cannot create log directory '%s': %s", tmp, strerror(errno));
+        *q = '/';
+        return;
+      }
+      *q = '/';
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST)
+      warning("cannot create log directory '%s': %s", tmp, strerror(errno));
+  }
 }
 
 static void install_sigterm_handler() {
@@ -170,17 +205,8 @@ static int get_max_descriptors() {
   int max;
   struct rlimit rlim;
   int res;
-  const char *str;
 
-  max = MAXCONN;
-
-  str = getenv("LT_MAXCONN");
-  if (str != NULL) {
-    int user_maxconn;
-    user_maxconn = abs(atoi(str));
-    if (max > user_maxconn)
-      max = user_maxconn;
-  }
+  max = config_global()->max_conn;
 
   if (max > FD_SETSIZE)
     max = FD_SETSIZE - MARGIN;
@@ -291,27 +317,20 @@ void server_main(int notify_fd, char *_path) {
   root->max_slots = 0;
   strcpy(root->name, "Root");
   vec_push(&users_vec, root);
-  // jobDB_num = jobDB_wait_num = 0;
-  // jobDB_Jobs = NULL;
-  set_server_logfile();
-  // int jobid = read_first_jobid_from_logfile(logfile_path);
-  read_user_file(get_user_path());
-  set_socket_model(_path);
-  
-  install_sigterm_handler();
 
-  set_default_maxslots();
-  error_file_banner(path);
+  /* config.ini is the single source of truth: it was already loaded and
+   * validated before this point (see main.c), so every setting below comes
+   * from one inspectable file rather than a mix of environment variables. */
+  {
+    const struct LtGlobalConfig *cfg = config_global();
+    set_server_logfile();
+    read_user_file(NULL);          /* builds the user table from the config */
+    set_socket_model(_path);
 
-  /* Cap each user's max_slots to the global max_slots at startup.
-     Skip root (uid=0, unlimited). */
-  for (size_t i = 0; i < vec_size(&users_vec); i++) {
-      struct User *u = USER(i);
-      if (u->uid != 0 && u->max_slots > max_slots) {
-          printf("Capping user '%s' max_slots from %d to %d (global limit)\n",
-                 u->name, u->max_slots, max_slots);
-          u->max_slots = max_slots;
-      }
+    install_sigterm_handler();
+
+    s_set_max_slots(0, cfg->slots);
+    error_file_banner(path);
   }
 
   initialize_log_dir();
@@ -348,14 +367,14 @@ void server_main(int notify_fd, char *_path) {
     error("Cannot open sqlite database");
   }
   init_jobs();
-  jobsort_flag = get_env("LT_SORTJOBS", 0);
+  jobsort_flag = 0; /* queue order is FIFO; kept for --sort compatibility */
 
   /* Try to get stored counter from Global table */
   int stored = get_jobids_DB();
   if (stored > 0) {
       jobids = stored;
   } else {
-      s_init_jobids(get_env("LT_FIRST_JOBID", 1000));
+      s_init_jobids(config_global()->first_jobid);
   }
 
   s_read_sqlite();
@@ -410,6 +429,27 @@ static void server_loop(int ls) {
       client_cs[nconnections].socket = cs;
 
       client_cs[nconnections].user = find_user_by_uid(scred.uid);
+
+      if (client_cs[nconnections].user == NULL) {
+        /* Not in [user:*]: inherit the [user:root] template, as specified.
+         * The user is only admitted if the system knows the UID. */
+        struct passwd *pw = getpwuid(scred.uid);
+        if (pw != NULL && (int)vec_size(&users_vec) < USER_MAX) {
+          const struct UserLimit *rl = config_root_limit();
+          struct User *u = (struct User *)calloc(1, sizeof(struct User));
+          if (u != NULL) {
+            u->uid = scred.uid;
+            snprintf(u->name, USER_NAME_WIDTH, "%s", pw->pw_name);
+            u->max_slots = rl->slots;
+            u->max_wall_time = rl->max_wall_time;
+            vec_push(&users_vec, u);
+            printf("user '%s' (uid %d) not in config, inheriting [user:root] "
+                   "limits (slots=%d)\n", pw->pw_name, (int)scred.uid,
+                   rl->slots);
+            client_cs[nconnections].user = u;
+          }
+        }
+      }
 
       if (client_cs[nconnections].user == NULL) {
         printf("Unauthorized connection from UID: %d, please check the user configuration file\n", scred.uid);

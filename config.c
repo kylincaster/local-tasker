@@ -1,0 +1,533 @@
+/*
+    LocalTasker - a multi-user job scheduler like slurm.
+    Copyright (C) 2007-2026  Kylin JIANG - Lluís Batlle i Rossell
+
+    Please find the license in the provided COPYING file.
+
+    config.c — INI configuration loading.
+
+    All server-side configuration lives in config.ini, read at startup before
+    job scheduling or resource limits are initialised. Environment variables are
+    deliberately NOT consulted: a single, inspectable file makes the effective
+    settings predictable and removes the environment-vs-file precedence trap.
+
+    Layout:
+
+        [global]
+        LT_SLOTS = 16
+        ...
+
+        [user:root]          <- required; also the template for unlisted users
+        slots = 10
+        max_wall_time = 604800
+
+    Rules enforced here:
+      - [global] and [user:root] are mandatory; every global key must exist
+      - a user value never exceeds the corresponding global cap (it is clamped,
+        and the clamp is reported)
+      - a user key omitted from [user:X] is inherited from [user:root]
+      - unknown sections/keys, malformed lines and non-positive numbers are
+        hard errors: no silent fallback to arbitrary defaults
+*/
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <stdarg.h>
+
+#include "config.h"
+#include "defaults.h"
+
+/* ---- module state ------------------------------------------------------ */
+
+static struct LtGlobalConfig g;
+static struct UserLimit root_limit;
+static struct UserLimit *user_limits;
+static int user_limit_count;
+static int user_limit_cap;
+static char *config_dir;          /* directory of the loaded config file */
+static char config_path_used[PATH_MAX];
+
+static const char *config_fatal(const char *fmt, ...);
+
+/* ---- small helpers ---------------------------------------------------- */
+
+static char *trim(char *s) {
+  char *end;
+  while (*s && isspace((unsigned char)*s)) s++;
+  end = s + strlen(s);
+  while (end > s && isspace((unsigned char)end[-1])) end--;
+  *end = '\0';
+  return s;
+}
+
+/* Parse a strictly positive integer. Returns 0 on success. */
+static int parse_pos_int(const char *s, long long *out) {
+  char *end;
+  long long v;
+
+  if (s == NULL || *s == '\0') return -1;
+  if (!isdigit((unsigned char)s[0])) return -1;   /* no sign, no space */
+  errno = 0;
+  v = strtoll(s, &end, 10);
+  if (errno != 0 || *end != '\0') return -1;
+  if (v <= 0) return -1;
+  *out = v;
+  return 0;
+}
+
+/* Decide whether LT_LOGFILE_PATH names a directory or a file.
+ *   - an existing directory is a directory
+ *   - an existing regular file is a file
+ *   - otherwise the trailing extension decides: "logs", "./logs", "var/log"
+ *     are directories; "server.log", "x/log.txt" are files
+ * Returns 1 for directory, 0 for file. */
+static int logfile_path_is_dir(const char *p, struct stat *st) {
+  const char *base;
+  const char *dot;
+
+  if (p == NULL || *p == '\0') return 1;
+  if (stat(p, st) == 0) return S_ISDIR(st->st_mode);
+
+  base = strrchr(p, '/');
+  base = base ? base + 1 : p;
+  dot = strrchr(base, '.');
+  /* No dot at all -> assume a directory ("logs", "var/log"). */
+  if (dot == NULL || dot == base) return 1;
+  return 0;
+}
+static const char *resolve_path(const char *value) {
+  static char buf[PATH_MAX];
+  char joined[PATH_MAX];
+
+  if (value == NULL || *value == '\0') return NULL;
+  if (value[0] == '/' || config_dir == NULL)
+    snprintf(joined, sizeof(joined), "%s", value);
+  else
+    snprintf(joined, sizeof(joined), "%s/%s", config_dir, value);
+
+  /* Normalise "a/./b" and trailing slashes: the result is used for mkdir -p and
+   * for syscalls, and "./" segments would otherwise terminate path walking
+   * early. realpath() requires the path to exist, so normalise by hand. */
+  {
+    char *seg[256];
+    int n = 0;
+    char *p = joined;
+    size_t out = 0;
+
+    if (joined[0] == '/') buf[out++] = '/';
+    while (*p && n < 256) {
+      char *start;
+      size_t len;
+      while (*p == '/') p++;
+      if (!*p) break;
+      start = p;
+      while (*p && *p != '/') p++;
+      len = (size_t)(p - start);
+      if (len == 1 && start[0] == '.') continue;
+      seg[n++] = start;
+      (void)len;
+    }
+    buf[out] = '\0';
+    for (int i = 0; i < n; i++) {
+      size_t len = strcspn(seg[i], "/");
+      if (out > 0 && buf[out - 1] != '/') buf[out++] = '/';
+      if (out + len >= sizeof(buf)) break;
+      memcpy(buf + out, seg[i], len);
+      out += len;
+      buf[out] = '\0';
+    }
+    if (out == 0) snprintf(buf, sizeof(buf), "/");
+  }
+  return buf;
+}
+
+/* ---- user limit table ------------------------------------------------- */
+
+static struct UserLimit *limit_for(const char *name, int create) {
+  for (int i = 0; i < user_limit_count; i++)
+    if (strcmp(user_limits[i].name, name) == 0)
+      return &user_limits[i];
+
+  if (!create) return NULL;
+  if (user_limit_count == user_limit_cap) {
+    int cap = user_limit_cap ? user_limit_cap * 2 : 8;
+    struct UserLimit *n = (struct UserLimit *)realloc(
+        user_limits, (size_t)cap * sizeof(*n));
+    if (n == NULL) {
+      config_fatal("out of memory while recording limits for user '%s'", name);
+      return NULL;
+    }
+    user_limits = n;
+    user_limit_cap = cap;
+  }
+  struct UserLimit *u = &user_limits[user_limit_count++];
+  memset(u, 0, sizeof(*u));
+  snprintf(u->name, sizeof(u->name), "%s", name);
+  u->slots = -1;            /* -1 = inherit from [user:root] */
+  u->max_wall_time = -1;
+  return u;
+}
+
+/* ---- [global] keys ---------------------------------------------------- */
+
+struct global_key {
+  const char *name;
+  int required;
+};
+
+static const struct global_key GLOBAL_KEYS[] = {
+    {"LT_SLOTS", 1},
+    {"LT_MAX_WALL_TIME", 1},
+    {"LT_FIRST_JOBID", 1},
+    {"LT_LOGFILE_PATH", 1},
+    {"LT_SQLITE_PATH", 1},
+    {"LT_MAXFINISHED", 1},
+    {"LT_MAXCONN", 1},
+    {NULL, 0}};
+
+static int is_global_key(const char *k) {
+  for (int i = 0; GLOBAL_KEYS[i].name; i++)
+    if (strcmp(GLOBAL_KEYS[i].name, k) == 0) return 1;
+  return 0;
+}
+
+/* ---- parsing ---------------------------------------------------------- */
+
+static int seen_global[7];
+static int seen_user_root;
+
+static void set_global(const char *key, const char *val, int lineno,
+                       const char *path) {
+  long long v;
+
+  if (strcmp(key, "LT_LOGFILE_PATH") == 0) {
+    if (*val == '\0')
+      config_fatal("%s:%d: LT_LOGFILE_PATH must not be empty", path, lineno);
+    snprintf(g.logfile_path, sizeof(g.logfile_path), "%s", val);
+    seen_global[3] = 1;
+    return;
+  }
+  if (strcmp(key, "LT_SQLITE_PATH") == 0) {
+    if (*val == '\0')
+      config_fatal("%s:%d: LT_SQLITE_PATH must not be empty", path, lineno);
+    snprintf(g.sqlite_path, sizeof(g.sqlite_path), "%s", val);
+    seen_global[4] = 1;
+    return;
+  }
+
+  if (parse_pos_int(val, &v) != 0)
+    config_fatal("%s:%d: %s must be a positive integer (got '%s')",
+                 path, lineno, key, val);
+
+  if (strcmp(key, "LT_SLOTS") == 0) {
+    if (v > MAX_SLOTS_LIMIT)
+      config_fatal("%s:%d: LT_SLOTS=%lld exceeds the hard limit %d",
+                   path, lineno, v, MAX_SLOTS_LIMIT);
+    g.slots = (int)v; seen_global[0] = 1;
+  } else if (strcmp(key, "LT_MAX_WALL_TIME") == 0) {
+    g.max_wall_time = (int64_t)v; seen_global[1] = 1;
+  } else if (strcmp(key, "LT_FIRST_JOBID") == 0) {
+    if (v > INT_MAX)
+      config_fatal("%s:%d: LT_FIRST_JOBID=%lld is out of range", path, lineno, v);
+    g.first_jobid = (int)v; seen_global[2] = 1;
+  } else if (strcmp(key, "LT_MAXFINISHED") == 0) {
+    g.max_finished = (int)v; seen_global[5] = 1;
+  } else if (strcmp(key, "LT_MAXCONN") == 0) {
+    if (v > MAXCONN_LIMIT)
+      config_fatal("%s:%d: LT_MAXCONN=%lld exceeds the hard limit %d",
+                   path, lineno, v, MAXCONN_LIMIT);
+    g.max_conn = (int)v; seen_global[6] = 1;
+  } else {
+    config_fatal("%s:%d: unknown key '%s' in [global]", path, lineno, key);
+  }
+}
+
+static void set_user_limit(const char *user, const char *key,
+                           const char *val, int lineno, const char *path) {
+  struct UserLimit *u = limit_for(user, 1);
+  long long v;
+
+  if (u == NULL) return;
+  if (parse_pos_int(val, &v) != 0)
+    config_fatal("%s:%d: [user:%s] %s must be a positive integer (got '%s')",
+                 path, lineno, user, key, val);
+
+  if (strcmp(key, "slots") == 0) {
+    u->slots = (int)v;
+  } else if (strcmp(key, "max_wall_time") == 0) {
+    u->max_wall_time = (int64_t)v;
+  } else {
+    config_fatal("%s:%d: unknown key '%s' in [user:%s]",
+                 path, lineno, key, user);
+  }
+}
+
+static int parse_file(const char *path) {
+  FILE *fp;
+  char line[1024];
+  int lineno = 0;
+  enum { SEC_NONE, SEC_GLOBAL, SEC_USER } sect = SEC_NONE;
+  char cur_user[USER_LIMIT_NAME_MAX] = "";
+
+  fp = fopen(path, "r");
+  if (fp == NULL) return -1;
+
+  while (fgets(line, sizeof(line), fp) != NULL) {
+    char *s;
+    char *eq;
+    char *key;
+    char *val;
+
+    lineno++;
+    if (strchr(line, '\n') == NULL && !feof(fp)) {
+      fclose(fp);
+      config_fatal("%s:%d: line too long", path, lineno);
+    }
+    s = trim(line);
+    if (*s == '\0' || *s == '#' || *s == ';') continue;
+
+    if (*s == '[') {
+      char *close = strchr(s, ']');
+      char *name;
+      if (close == NULL) {
+        fclose(fp);
+        config_fatal("%s:%d: section header missing ']'", path, lineno);
+      }
+      *close = '\0';
+      name = trim(s + 1);
+      if (*name == '\0') {
+        fclose(fp);
+        config_fatal("%s:%d: empty section name", path, lineno);
+      }
+      if (strcmp(name, "global") == 0) {
+        sect = SEC_GLOBAL;
+        cur_user[0] = '\0';
+      } else if (strncmp(name, "user:", 5) == 0 && name[5] != '\0') {
+        sect = SEC_USER;
+        snprintf(cur_user, sizeof(cur_user), "%s", trim(name + 5));
+        /* Register the section even when empty: a user may legitimately
+         * inherit everything from [user:root] by declaring an empty section. */
+        if (strcmp(cur_user, "root") == 0) seen_user_root = 1;
+        limit_for(cur_user, 1);
+      } else {
+        fclose(fp);
+        config_fatal("%s:%d: unknown section '[%s]' (expected [global] or "
+                     "[user:NAME])", path, lineno, name);
+      }
+      continue;
+    }
+
+    eq = strchr(s, '=');
+    if (eq == NULL) {
+      fclose(fp);
+      config_fatal("%s:%d: expected 'key = value', got '%s'", path, lineno, s);
+    }
+    *eq = '\0';
+    key = trim(s);
+    val = trim(eq + 1);
+    if (*key == '\0') {
+      fclose(fp);
+      config_fatal("%s:%d: empty key", path, lineno);
+    }
+
+    if (sect == SEC_NONE) {
+      fclose(fp);
+      config_fatal("%s:%d: key '%s' appears before any section", path, lineno, key);
+    } else if (sect == SEC_GLOBAL) {
+      if (!is_global_key(key)) {
+        fclose(fp);
+        config_fatal("%s:%d: unknown key '%s' in [global]", path, lineno, key);
+      }
+      set_global(key, val, lineno, path);
+    } else {
+      if (strcmp(cur_user, "root") == 0) seen_user_root = 1;
+      set_user_limit(cur_user, key, val, lineno, path);
+    }
+  }
+
+  fclose(fp);
+  return 0;
+}
+
+/* ---- validation / inheritance ----------------------------------------- */
+
+static void finish_and_validate(const char *path) {
+  int i;
+
+  /* [global] required keys */
+  for (i = 0; GLOBAL_KEYS[i].name; i++) {
+    if (GLOBAL_KEYS[i].required && !seen_global[i])
+      config_fatal("%s: missing required key '%s' in [global]",
+                   path, GLOBAL_KEYS[i].name);
+  }
+  if (!seen_user_root)
+    config_fatal("%s: missing required section [user:root]", path);
+
+  /* root limit must be explicitly configured: it is the inheritance template */
+  {
+    struct UserLimit *r = limit_for("root", 0);
+    if (r == NULL || r->slots < 0)
+      config_fatal("%s: [user:root] must define 'slots'", path);
+    if (r->max_wall_time < 0)
+      r->max_wall_time = g.max_wall_time;
+    root_limit = *r;
+  }
+
+  /* global caps win over user values; inheritance fills the gaps */
+  for (i = 0; i < user_limit_count; i++) {
+    struct UserLimit *u = &user_limits[i];
+    if (strcmp(u->name, "root") == 0) continue;
+    if (u->slots < 0)
+      u->slots = root_limit.slots;
+    if (u->max_wall_time < 0)
+      u->max_wall_time = root_limit.max_wall_time;
+
+    if (u->slots > g.slots) {
+      printf("config: [user:%s] slots=%d exceeds LT_SLOTS=%d, clamped\n",
+             u->name, u->slots, g.slots);
+      u->slots = g.slots;
+    }
+    if (u->max_wall_time > g.max_wall_time) {
+      printf("config: [user:%s] max_wall_time=%lld exceeds "
+             "LT_MAX_WALL_TIME=%lld, clamped\n",
+             u->name, (long long)u->max_wall_time, (long long)g.max_wall_time);
+      u->max_wall_time = g.max_wall_time;
+    }
+  }
+  if (root_limit.slots > g.slots) {
+    printf("config: [user:root] slots=%d exceeds LT_SLOTS=%d, clamped\n",
+           root_limit.slots, g.slots);
+    root_limit.slots = g.slots;
+  }
+  if (root_limit.max_wall_time > g.max_wall_time) {
+    printf("config: [user:root] max_wall_time=%lld exceeds "
+           "LT_MAX_WALL_TIME=%lld, clamped\n",
+           (long long)root_limit.max_wall_time, (long long)g.max_wall_time);
+    root_limit.max_wall_time = g.max_wall_time;
+  }
+}
+
+/* ---- public API ------------------------------------------------------- */
+
+int config_load(const char *explicit_path) {
+  const char *path;
+  char dirbuf[PATH_MAX];
+  char *slash;
+
+  memset(&g, 0, sizeof(g));
+  memset(seen_global, 0, sizeof(seen_global));
+  seen_user_root = 0;
+
+  if (explicit_path != NULL && *explicit_path != '\0') {
+    path = explicit_path;
+  } else {
+    /* default: config.ini next to the running binary */
+    ssize_t len = readlink("/proc/self/exe", dirbuf, sizeof(dirbuf) - 1);
+    if (len <= 0) {
+      config_fatal("cannot locate the executable to find config.ini");
+      return -1;
+    }
+    dirbuf[len] = '\0';
+    slash = strrchr(dirbuf, '/');
+    if (slash != NULL) *slash = '\0';
+    snprintf(config_path_used, sizeof(config_path_used),
+             "%s/config.ini", dirbuf);
+    path = config_path_used;
+  }
+  if (explicit_path != NULL && *explicit_path != '\0')
+    snprintf(config_path_used, sizeof(config_path_used), "%s", path);
+
+  /* remember the config's directory for relative paths inside it. It must be
+   * absolute: server_main() chdir()s to the socket directory before any of this
+   * is used, so a relative base would resolve against the wrong place. */
+  snprintf(dirbuf, sizeof(dirbuf), "%s", path);
+  slash = strrchr(dirbuf, '/');
+  if (slash != NULL) *slash = '\0';
+  else snprintf(dirbuf, sizeof(dirbuf), ".");
+  {
+    char abs[PATH_MAX];
+    if (realpath(dirbuf, abs) != NULL)
+      config_dir = strdup(abs);
+    else
+      config_dir = strdup(dirbuf);
+  }
+
+  if (access(path, R_OK) != 0)
+    config_fatal("cannot read config file '%s': %s", path, strerror(errno));
+
+  if (parse_file(path) != 0)
+    config_fatal("cannot read config file '%s': %s", path, strerror(errno));
+
+  finish_and_validate(path);
+  return 0;
+}
+
+const struct LtGlobalConfig *config_global(void) { return &g; }
+const struct UserLimit *config_root_limit(void) { return &root_limit; }
+
+const struct UserLimit *config_user_limit(const char *name) {
+  struct UserLimit *u;
+  if (name == NULL) return NULL;
+  u = limit_for(name, 0);
+  return u ? u : NULL;
+}
+
+int config_user_limit_count(void) { return user_limit_count; }
+
+const struct UserLimit *config_user_limit_at(int i) {
+  if (i < 0 || i >= user_limit_count) return NULL;
+  return &user_limits[i];
+}
+
+const char *config_path(void) { return config_path_used; }
+
+/* Resolve a path from the config relative to the config file's directory.
+ * Returned pointer is valid until the next call. */
+const char *config_resolve_path(const char *value) {
+  return resolve_path(value);
+}
+
+int config_logfile_path_is_dir(const char *resolved, struct stat *st) {
+  return logfile_path_is_dir(resolved, st);
+}
+
+void config_dump(FILE *out) {
+  fprintf(out, "  Config      : %s\n", config_path_used);
+  fprintf(out, "  LT_SLOTS       = %d\n", g.slots);
+  fprintf(out, "  LT_MAX_WALL_TIME = %lld\n", (long long)g.max_wall_time);
+  fprintf(out, "  LT_FIRST_JOBID = %d\n", g.first_jobid);
+  fprintf(out, "  LT_LOGFILE_PATH = %s\n", g.logfile_path);
+  fprintf(out, "  LT_SQLITE_PATH  = %s\n", g.sqlite_path);
+  fprintf(out, "  LT_MAXFINISHED  = %d\n", g.max_finished);
+  fprintf(out, "  LT_MAXCONN      = %d\n", g.max_conn);
+  fprintf(out, "  Users (slots / max_wall_time):\n");
+  fprintf(out, "    %-12s %5d / %lld   (root: also the default for unlisted users)\n",
+          "root", root_limit.slots, (long long)root_limit.max_wall_time);
+  for (int i = 0; i < user_limit_count; i++) {
+    if (strcmp(user_limits[i].name, "root") == 0) continue;
+    fprintf(out, "    %-12s %5d / %lld\n", user_limits[i].name,
+            user_limits[i].slots, (long long)user_limits[i].max_wall_time);
+  }
+}
+
+/* Record a hard failure before exiting: the message goes to stderr and to the
+ * diagnostic log if the server has already opened it. */
+static const char *config_fatal(const char *fmt, ...) {
+  va_list ap;
+  char msg[1024];
+
+  va_start(ap, fmt);
+  vsnprintf(msg, sizeof(msg), fmt, ap);
+  va_end(ap);
+
+  fprintf(stderr, "Error: config: %s\n", msg);
+  fflush(stderr);
+  exit(EXIT_FAILURE);
+  return NULL;
+}

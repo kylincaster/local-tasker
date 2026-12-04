@@ -4,6 +4,60 @@ All notable changes to LocalTasker.
 
 ## [Unreleased]
 
+### Added — `make.py`: host detection, config generation, build defaults
+
+First-run setup now starts from `./make.py` instead of a bare `make`:
+
+```
+scan the host -> CPU topology, cgroups v1/v2, toolchain, config.ini
+             -> report + proposal (recommended mode marked)
+             -> confirm or adjust each value (Enter accepts)
+             -> write config.ini and build-config.mk
+             -> run make
+```
+
+- Detection covers CPU/NUMA topology (hwloc when installed, sysfs otherwise),
+  the cgroup backend the kernel really provides, and toolchain availability
+  (compiler, `sqlite3` headers, `make`, `python3`, `hwloc`).
+- A build mode the host cannot run is reported as unavailable **with the
+  reason** rather than being offered and failing later.
+- Writes `build-config.mk` (gitignored) with the confirmed `DEBUG` /
+  `CGROUP_V2` / `LT_CPU_BIND` defaults; the Makefile `-include`s it.
+- Validates `config.ini` using the same rules as `config.c` before writing, and
+  patches values in place so hand-written comments and layout survive.
+- `--yes`, `--mode`, `--dry-run`, `--no-make`, `-j` for non-interactive and
+  scripted use.
+
+### Changed — Makefile: `build-config.mk` defaults, real booleans
+
+- The Makefile is never rewritten by `make.py`; it keeps all build logic and
+  only takes defaults from `build-config.mk`.
+- `make` works unchanged when `build-config.mk` is absent.
+- The three switches are now genuine booleans (`1/true/yes/on` vs
+  `0/false/no/off`). Command-line values always override the generated defaults.
+
+### Fixed
+
+- **`make DEBUG=0` built a debug binary.** `ifdef DEBUG` only tests for a
+  non-empty value, so `DEBUG=0` enabled the debug channel and overwrote
+  `localtasker-debug`/`localtaskerhub-debug`.
+- **`make CGROUP_V2=0` compiled the v2 backend.** Same cause; on a cgroups v1
+  host the resulting server refused to start.
+- **`LT_CPU_BIND=1` did not compile with `gen_topology_reviewed.py`.** The
+  generated `topology.h` lacked `MAX_GROUPS_PER_NODE`, which `cpu_bind.h`
+  requires for `group_ids[]`.
+- **`VARIANT_MARKERS` missed `obj-*-debug`**, so a stale debug binary could
+  survive a variant switch without re-linking. Now collected by wildcard.
+- **`config.ini` rejected inline comments**, the standard INI form:
+  `LT_SLOTS = 16   # note` failed with "must be a positive integer". A `#` or
+  `;` after whitespace now starts a comment; one without preceding whitespace is
+  kept, so paths may still contain `#`.
+
+### Changed — `config.ini` is machine-local
+
+`config.ini` names real system users, so it is now gitignored; the tracked
+template is `config.ini.example`.
+
 ### Added
 - **`-e` (separate stderr)** — writes the job's stderr to `<output>.err` next to
   the output file (e.g. `lt_out.1000.err`). This is a fresh client-side

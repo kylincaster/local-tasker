@@ -1,6 +1,10 @@
-# LocalTasker configuration
+# LocalTasker configuration — EXAMPLE.
 #
-# This file is the single source of truth for the server's settings. It is read
+# Copy to config.ini, or let ./make.py write a machine-specific one:
+#     cp config.ini.example config.ini
+#     ./make.py                    # detects this host and proposes values
+#
+# config.ini is the single source of truth for the server's settings. It is read
 # at startup, before any job is scheduled and before user limits are applied.
 # Environment variables are deliberately NOT consulted.
 #

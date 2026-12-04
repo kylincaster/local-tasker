@@ -331,6 +331,20 @@ static int parse_file(const char *path) {
     *eq = '\0';
     key = trim(s);
     val = trim(eq + 1);
+    /* An inline comment starts at a '#' or ';' that follows whitespace, which is
+     * the usual INI convention. `LT_SLOTS = 16   # tuned by hand` therefore
+     * works instead of failing as a non-integer. A '#' without preceding
+     * whitespace is kept, so a path may still contain one. */
+    {
+      char *p;
+      for (p = val; *p != '\0'; p++) {
+        if ((*p == '#' || *p == ';') && p > val && isspace((unsigned char)p[-1])) {
+          *p = '\0';
+          val = trim(val);
+          break;
+        }
+      }
+    }
     if (*key == '\0') {
       fclose(fp);
       config_fatal("%s:%d: empty key", path, lineno);

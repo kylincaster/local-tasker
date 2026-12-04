@@ -153,6 +153,46 @@ printf '%s' "$BASE" > ok.ini
 grep -q 'cannot read config file' out3.txt && ok "unreadable config path is fatal" \
   || { bad "unreadable config path not reported"; head -3 out3.txt; }
 
+hdr "inline comments"
+expect_ok "trailing # comment after whitespace is a comment" "[global]
+LT_SLOTS = 16   # how many jobs at once
+LT_MAX_WALL_TIME = 604800
+LT_FIRST_JOBID = 1000
+LT_LOGFILE_PATH = ./logs
+LT_SQLITE_PATH = ./db.sqlite
+LT_MAXFINISHED = 1000
+LT_MAXCONN = 128
+
+[user:root]
+slots = 10   # root quota
+" "LT_SLOTS" "16" "root"
+
+expect_ok "trailing ; comment is a comment" "[global]
+LT_SLOTS = 4
+LT_MAX_WALL_TIME = 604800  ; seven days
+LT_FIRST_JOBID = 1000
+LT_LOGFILE_PATH = ./logs
+LT_SQLITE_PATH = ./db.sqlite
+LT_MAXFINISHED = 1000
+LT_MAXCONN = 128
+
+[user:root]
+slots = 4
+" "LT_SLOTS" "4"
+
+expect_fail "a '#' without whitespace is part of the value" "[global]
+LT_SLOTS = 16#x
+LT_MAX_WALL_TIME = 604800
+LT_FIRST_JOBID = 1000
+LT_LOGFILE_PATH = ./logs
+LT_SQLITE_PATH = ./db.sqlite
+LT_MAXFINISHED = 1000
+LT_MAXCONN = 128
+
+[user:root]
+slots = 10
+" "must be a positive integer"
+
 hdr "comments and whitespace"
 expect_ok "comments and blank lines ignored" "# leading comment
 ; semicolon comment

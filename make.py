@@ -1,0 +1,1289 @@
+#!/usr/bin/env python3
+"""
+make.py — one-time environment setup and build configuration for LocalTasker.
+
+
+What it does
+------------
+1. Scans the machine: CPU/NUMA topology, cgroups v1/v2, toolchain, headers.
+2. Reads (or proposes) config.ini — the server's runtime configuration.
+3. Proposes a build mode that the detected environment can actually run.
+4. Lets you confirm or adjust every choice (Enter accepts the proposal).
+5. Writes build-config.mk (consumed by the Makefile) and, if you confirm,
+   config.ini; then runs `make` unless told not to.
+
+What it does NOT do
+-------------------
+It never rewrites the Makefile. The Makefile keeps the compilation rules and
+switch semantics; build-config.mk only supplies defaults. `-include
+build-config.mk` means a plain `make` still works when the file is absent, and
+command-line arguments (`make DEBUG=1`, `make CGROUP_V2=0`) always override
+whatever was confirmed here. Nothing re-runs detection during a build.
+
+Usage
+-----
+    ./make.py                     # interactive: detect, propose, confirm, build
+    ./make.py --yes               # accept every proposal and build
+    ./make.py --yes --mode debug  # non-interactive, explicit build mode
+    ./make.py --dry-run           # show what would change, write nothing
+    ./make.py --no-make           # configure only, do not build
+
+Exit status: 0 on success, 1 on an environment/config problem, 2 on bad usage.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent
+BUILD_CONFIG = REPO / "build-config.mk"
+CONFIG_INI = REPO / "config.ini"
+TOPOLOGY_H = REPO / "topology.h"
+TOPOLOGY_GEN = REPO / "gen_topology_reviewed.py"
+
+# Build modes. `needs` lists the capabilities the mode cannot work without.
+MODES = {
+    "release": {
+        "debug": 0,
+        "cgroup_v2": 0,
+        "cpu_bind": 0,
+        "label": "release, cgroups v1, no CPU binding",
+        "desc": "the deployed configuration; needs root at runtime",
+    },
+    "release-bind": {
+        "debug": 0,
+        "cgroup_v2": 0,
+        "cpu_bind": 1,
+        "label": "release, cgroups v1, CPU binding",
+        "desc": "pins jobs to CPU groups; needs hwloc and root",
+    },
+    "release-v2": {
+        "debug": 0,
+        "cgroup_v2": 1,
+        "cpu_bind": 0,
+        "label": "release, cgroups v2, no CPU binding",
+        "desc": "unified cgroup hierarchy host",
+    },
+    "release-v2-bind": {
+        "debug": 0,
+        "cgroup_v2": 1,
+        "cpu_bind": 1,
+        "label": "release, cgroups v2, CPU binding",
+        "desc": "unified hierarchy plus CPU pinning",
+    },
+    "debug": {
+        "debug": 1,
+        "cgroup_v2": 0,
+        "cpu_bind": 0,
+        "label": "debug, non-root test channel",
+        "desc": "no cgroups, no root, own socket/DB; never deploy",
+    },
+}
+
+MODE_ORDER = ["release", "release-bind", "release-v2", "release-v2-bind", "debug"]
+
+# config.ini global keys, in the order config.c expects them.
+GLOBAL_KEYS = [
+    "LT_SLOTS",
+    "LT_MAX_WALL_TIME",
+    "LT_FIRST_JOBID",
+    "LT_LOGFILE_PATH",
+    "LT_SQLITE_PATH",
+    "LT_MAXFINISHED",
+    "LT_MAXCONN",
+]
+
+BOLD = "\033[1m"
+DIM = "\033[2m"
+RED = "\033[31m"
+GREEN = "\033[32m"
+YELLOW = "\033[33m"
+OFF = "\033[0m"
+
+
+def colour_enabled() -> bool:
+    return sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def style(text: str, code: str) -> str:
+    return f"{code}{text}{OFF}" if colour_enabled() else text
+
+
+def heading(text: str) -> None:
+    print()
+    print(style(text, BOLD))
+
+
+def ok(text: str) -> None:
+    print(f"  {style('ok', GREEN)}    {text}")
+
+
+def warn(text: str) -> None:
+    print(f"  {style('warn', YELLOW)}  {text}")
+
+
+def bad(text: str) -> None:
+    print(f"  {style('FAIL', RED)}  {text}")
+
+
+def info(text: str) -> None:
+    print(f"        {text}")
+
+
+# ---------------------------------------------------------------------------
+# Environment detection
+# ---------------------------------------------------------------------------
+
+
+class Detected(dict):
+    """Detection result container with attribute access for readability."""
+
+    def __getattr__(self, item):  # pragma: no cover - trivial
+        try:
+            return self[item]
+        except KeyError as exc:
+            raise AttributeError(item) from exc
+
+
+def _read(path: str, default: str | None = None) -> str | None:
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return default
+
+
+def _cpu_ids() -> list[int]:
+    """/sys/devices/system/cpu/cpuN -> [0, 1, ...] (no /proc or hwloc needed)."""
+    base = Path("/sys/devices/system/cpu")
+    ids = []
+    if not base.is_dir():
+        return ids
+    for entry in base.iterdir():
+        m = re.fullmatch(r"cpu(\d+)", entry.name)
+        if m:
+            ids.append(int(m.group(1)))
+    return sorted(ids)
+
+
+def detect_cpu_sysfs() -> Detected:
+    """Topology straight from sysfs: works without hwloc installed."""
+    cpus = _cpu_ids()
+    cores: set[tuple[int, int]] = set()
+    packages: set[int] = set()
+    nodes: dict[int, list[int]] = {}
+
+    for cpu in cpus:
+        base = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
+        pkg = _read(str(base / "physical_package_id"))
+        core = _read(str(base / "core_id"))
+        if pkg is not None and core is not None:
+            cores.add((int(pkg), int(core)))
+            packages.add(int(pkg))
+
+    node_base = Path("/sys/devices/system/node")
+    if node_base.is_dir():
+        for entry in node_base.iterdir():
+            m = re.fullmatch(r"node(\d+)", entry.name)
+            if not m:
+                continue
+            node_id = int(m.group(1))
+            members = []
+            for cpu_dir in entry.glob("cpu*"):
+                m2 = re.fullmatch(r"cpu(\d+)", cpu_dir.name)
+                if m2:
+                    members.append(int(m2.group(1)))
+            nodes[node_id] = sorted(members)
+
+    logical = len(cpus)
+    physical = len(cores) or logical
+    return Detected(
+        source="sysfs",
+        logical=logical,
+        physical=physical,
+        packages=len(packages) or 1,
+        numa_nodes=len(nodes) or 1,
+        numa=nodes,
+        smt=logical > physical,
+    )
+
+
+def detect_cpu_hwloc() -> Detected | None:
+    """Topology from `lstopo --of xml`, the same source gen_topology uses.
+
+    Returns None when lstopo is missing or the XML cannot be understood; the
+    caller then falls back to sysfs.
+    """
+    lstopo = shutil.which("lstopo")
+    if lstopo is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [lstopo, "--of", "xml"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=True,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+    try:
+        root = ET.fromstring(proc.stdout)
+    except ET.ParseError:
+        return None
+
+    counts: dict[str, int] = {}
+    nodes: dict[int, int] = {}
+    for el in root.iter("object"):
+        kind = el.get("type", "")
+        counts[kind] = counts.get(kind, 0) + 1
+        if kind == "NUMANode":
+            idx = el.get("os_index")
+            try:
+                node_id = int(idx) if idx is not None else 0
+            except ValueError:
+                node_id = 0
+            nodes[node_id] = counts["NUMANode"]
+
+    logical = counts.get("PU", 0)
+    physical = counts.get("Core", 0) or logical
+    if not logical:
+        return None
+    return Detected(
+        source="hwloc/lstopo",
+        logical=logical,
+        physical=physical,
+        packages=counts.get("Package", 1) or 1,
+        numa_nodes=len(nodes) or 1,
+        numa=nodes,
+        smt=logical > physical,
+        cache_counts={
+            "L1": counts.get("L1Cache", 0),
+            "L2": counts.get("L2Cache", 0),
+            "L3": counts.get("L3Cache", 0),
+        },
+    )
+
+
+def detect_cgroups() -> Detected:
+    """Decide which cgroup backend this host really provides.
+
+    The v2 test is the cgroup.controllers *file*, not a directory: hybrid hosts
+    (systemd on cgroups v1) also have /sys/fs/cgroup/unified, and mistaking that
+    for a working v2 hierarchy is exactly how a server ends up built for a
+    backend it cannot use.
+    """
+    v2_file = Path("/sys/fs/cgroup/cgroup.controllers")
+    v2_available = False
+    v2_controllers: list[str] = []
+    if v2_file.is_file():
+        text = _read(str(v2_file), "") or ""
+        v2_controllers = text.split()
+        v2_available = True
+
+    def controller(rel: str, probe: str) -> Detected:
+        path = Path(rel)
+        exists = path.is_dir()
+        return Detected(
+            path=rel,
+            exists=exists,
+            writable=exists and os.access(rel, os.W_OK),
+            probe_present=exists and (path / probe).exists(),
+        )
+
+    cpu = controller("/sys/fs/cgroup/cpu", "cpu.cfs_quota_us")
+    freezer = controller("/sys/fs/cgroup/freezer", "freezer.state")
+    cpuset = controller("/sys/fs/cgroup/cpuset", "cpuset.cpus")
+
+    v1_usable = cpu.exists and freezer.exists
+    v2_usable = v2_available and "cpu" in v2_controllers
+
+    return Detected(
+        v2_available=v2_available,
+        v2_usable=v2_usable,
+        v2_controllers=v2_controllers,
+        cpu=cpu,
+        freezer=freezer,
+        cpuset=cpuset,
+        v1_available=cpu.exists or freezer.exists,
+        v1_usable=v1_usable,
+        is_root=os.geteuid() == 0,
+        effective="v1" if v1_usable and not v2_usable else
+                  "v2" if v2_usable and not v1_usable else
+                  "both" if v1_usable and v2_usable else "none",
+    )
+
+
+def compile_probe(source: str, extra: list[str] | None = None) -> tuple[bool, str]:
+    """Compile+link a tiny program. Returns (success, diagnostic)."""
+    cc = os.environ.get("CC", "cc")
+    if shutil.which(cc) is None:
+        return False, f"{cc} not found"
+    with tempfile.TemporaryDirectory(prefix="lt-probe-") as tmp:
+        src = Path(tmp) / "probe.c"
+        out = Path(tmp) / "probe"
+        src.write_text(source)
+        cmd = [cc, str(src), "-o", str(out), *(extra or [])]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        except (subprocess.SubprocessError, OSError) as exc:
+            return False, str(exc)
+        if proc.returncode != 0:
+            first = (proc.stderr or "").strip().splitlines()
+            return False, first[0] if first else f"exit {proc.returncode}"
+    return True, ""
+
+
+def detect_toolchain() -> Detected:
+    cc = os.environ.get("CC", "cc")
+    cc_path = shutil.which(cc)
+
+    gnu11_ok, gnu11_msg = compile_probe("int main(void){return 0;}\n",
+                                        ["-std=gnu11"])
+    # The header may live outside /usr/include on multiarch/multi-lib systems,
+    # so the compile+link probe is what actually decides; the file check is only
+    # a hint for the report.
+    sqlite_h = any(
+        Path(p).exists()
+        for p in ("/usr/include/sqlite3.h",
+                  "/usr/local/include/sqlite3.h",
+                  "/usr/include/x86_64-linux-gnu/sqlite3.h")
+    )
+    sqlite_ok, sqlite_msg = compile_probe(
+        '#include <sqlite3.h>\nint main(void){sqlite3_open(":memory:",0);return 0;}\n',
+        ["-lsqlite3"],
+    )
+    pthread_ok, pthread_msg = compile_probe(
+        '#include <pthread.h>\nstatic void *f(void *a){(void)a;return 0;}\n'
+        'int main(void){pthread_t t;(void)f;return pthread_create(&t,0,f,0);}\n',
+        ["-lpthread"],
+    )
+
+    site = shutil.which("python3") or sys.executable
+    lstopo = shutil.which("lstopo")
+    hwloc_calc = shutil.which("hwloc-calc")
+    make = shutil.which("make")
+
+    return Detected(
+        cc=cc,
+        cc_path=cc_path,
+        cc_version=(_read_version([cc, "--version"], 0) if cc_path else ""),
+        make_path=make,
+        make_version=(_read_version([make, "--version"], 0) if make else ""),
+        python=site,
+        python_version=f"{sys.version_info.major}.{sys.version_info.minor}."
+                       f"{sys.version_info.micro}",
+        gnu11_ok=gnu11_ok,
+        gnu11_msg=gnu11_msg,
+        sqlite_header=sqlite_h,
+        sqlite_ok=sqlite_ok,
+        sqlite_msg=sqlite_msg,
+        pthread_ok=pthread_ok,
+        pthread_msg=pthread_msg,
+        lstopo=lstopo,
+        hwloc_calc=hwloc_calc,
+        hwloc_ok=bool(lstopo),
+    )
+
+
+def _read_version(cmd: list[str], index: int) -> str:
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    except (subprocess.SubprocessError, OSError):
+        return ""
+    lines = (proc.stdout or "").strip().splitlines()
+    if not lines:
+        return ""
+    parts = lines[index].split()
+    # "gcc (Ubuntu 13.3.0-...) 13.3.0" -> report the trailing version token
+    return parts[-1] if parts else lines[index]
+
+
+def running_server() -> list[str]:
+    """PIDs of a running hub. `make clean` runs killall, so warn before that."""
+    pids = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        cmdline = _read(str(entry / "comm"), "") or ""
+        if cmdline.startswith("localtaskerhub"):
+            pids.append(entry.name)
+    return pids
+
+
+# ---------------------------------------------------------------------------
+# config.ini analysis
+# ---------------------------------------------------------------------------
+
+
+def strip_inline_comment(value: str) -> str:
+    """Drop a ' #...' / ' ;...' tail, matching config.c exactly."""
+    for i, char in enumerate(value):
+        if char in "#;" and i > 0 and value[i - 1].isspace():
+            return value[:i].strip()
+    return value.strip()
+
+
+class ConfigProblem(Exception):
+    pass
+
+
+def parse_config(path: Path) -> Detected:
+    """Parse config.ini with the same rules config.c enforces.
+
+    Raises ConfigProblem with a message the user can act on. This deliberately
+    mirrors config.c: [global] + [user:root] required, every global key present,
+    positive integers only, unknown sections/keys fatal.
+    """
+    if not path.is_file():
+        raise ConfigProblem(f"{path.name} does not exist")
+
+    glob: dict[str, str] = {}
+    users: dict[str, dict[str, str]] = {}
+    section: str | None = None
+    seen_global = False
+    seen_root = False
+
+    for lineno, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith(";"):
+            continue
+        if line.startswith("["):
+            if "]" not in line:
+                raise ConfigProblem(f"line {lineno}: section header missing ']'")
+            name = line[1:line.index("]")].strip()
+            if name == "global":
+                section, seen_global = "global", True
+            elif name.startswith("user:") and name[5:].strip():
+                section = "user:" + name[5:].strip()
+                users.setdefault(section[5:], {})
+                if section[5:] == "root":
+                    seen_root = True
+            else:
+                raise ConfigProblem(
+                    f"line {lineno}: unknown section '[{name}]' "
+                    "(expected [global] or [user:NAME])")
+            continue
+        if "=" not in line:
+            raise ConfigProblem(f"line {lineno}: expected 'key = value', "
+                                f"got '{line}'")
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = strip_inline_comment(value)
+        if not key:
+            raise ConfigProblem(f"line {lineno}: empty key")
+        if section is None:
+            raise ConfigProblem(f"line {lineno}: key '{key}' appears before any "
+                                "section")
+        if section == "global":
+            if key not in GLOBAL_KEYS:
+                raise ConfigProblem(f"line {lineno}: unknown key '{key}' in "
+                                    "[global]")
+            glob[key] = value
+        else:
+            user = section[5:]
+            if key not in ("slots", "max_wall_time"):
+                raise ConfigProblem(
+                    f"line {lineno}: unknown key '{key}' in [user:{user}]")
+            if not value.isdigit() or int(value) <= 0:
+                raise ConfigProblem(
+                    f"line {lineno}: [user:{user}] {key} must be a positive "
+                    f"integer (got '{value}')")
+            users[user][key] = value
+
+    if not seen_global:
+        raise ConfigProblem("missing required section [global]")
+    if not seen_root:
+        raise ConfigProblem("missing required section [user:root]")
+    missing = [k for k in GLOBAL_KEYS if k not in glob]
+    if missing:
+        raise ConfigProblem("missing required key(s) in [global]: "
+                            + ", ".join(missing))
+    for key in ("LT_SLOTS", "LT_MAX_WALL_TIME", "LT_FIRST_JOBID",
+                "LT_MAXFINISHED", "LT_MAXCONN"):
+        value = glob[key]
+        if not value.isdigit() or int(value) <= 0:
+            raise ConfigProblem(
+                f"[global] {key} must be a positive integer (got '{value}')")
+    if not users.get("root", {}).get("slots"):
+        raise ConfigProblem("[user:root] must define 'slots'")
+
+    # Resolve inheritance and caps exactly as config.c does, so the preview the
+    # user confirms is what the server will actually use.
+    root = users["root"]
+    root_slots = int(root["slots"])
+    root_wall = int(root.get("max_wall_time", glob["LT_MAX_WALL_TIME"]))
+    g_slots = int(glob["LT_SLOTS"])
+    g_wall = int(glob["LT_MAX_WALL_TIME"])
+    clamped: list[str] = []
+
+    if root_slots > g_slots:
+        clamped.append(f"[user:root] slots {root_slots} -> {g_slots}")
+        root_slots = g_slots
+    if root_wall > g_wall:
+        clamped.append(f"[user:root] max_wall_time {root_wall} -> {g_wall}")
+        root_wall = g_wall
+
+    effective: dict[str, Detected] = {}
+    for name, values in users.items():
+        if name == "root":
+            effective[name] = Detected(slots=root_slots, max_wall_time=root_wall,
+                                       explicit=True)
+            continue
+        slots = int(values.get("slots", root_slots))
+        wall = int(values.get("max_wall_time", root_wall))
+        if slots > g_slots:
+            clamped.append(f"[user:{name}] slots {slots} -> {g_slots}")
+            slots = g_slots
+        if wall > g_wall:
+            clamped.append(f"[user:{name}] max_wall_time {wall} -> {g_wall}")
+            wall = g_wall
+        effective[name] = Detected(slots=slots, max_wall_time=wall, explicit=True)
+
+    return Detected(global_=glob, users=users, effective=effective,
+                    clamped=clamped)
+
+
+# ---------------------------------------------------------------------------
+# Proposals
+# ---------------------------------------------------------------------------
+
+
+def propose_slots(cpu: Detected, cpu_bind: bool) -> int:
+    """Slot budget. With CPU binding a slot is glued to a core group, so the
+    physical core count is the honest ceiling; otherwise jobs merely share the
+    machine and the logical CPU count is the useful number."""
+    base = cpu.physical if cpu_bind else cpu.logical
+    return max(1, base)
+
+
+def propose_mode(cpu: Detected, cg: Detected, tc: Detected) -> tuple[str, list[str]]:
+    """Pick the build mode that matches this host's cgroup backend.
+
+    Deliberately conservative: CPU binding is never enabled automatically. It is
+    an opt-in feature with prerequisites (hwloc for topology.h) and real
+    operational caveats (see the MPI/cpuset notes in AGENTS.md), so the
+    recommendation stays on the plain build and the binding modes are only
+    reported as available. The cgroup backend, in contrast, *must* match the
+    host or the server refuses to start, so that is what the proposal follows.
+    """
+    notes: list[str] = []
+
+    if not tc.gnu11_ok:
+        notes.append("no working C compiler: nothing can be built")
+        return "release", notes
+
+    if cg.v2_usable:
+        if not cg.v1_usable:
+            notes.append("host is cgroups v2 only: a v1 build would fail at "
+                         "server start")
+        if tc.hwloc_ok:
+            notes.append("CPU binding is available (make LT_CPU_BIND=1); it is "
+                         "not enabled by default")
+        return "release-v2", notes
+
+    if cg.v1_usable:
+        notes.append("host provides cgroups v1 (no unified hierarchy): a "
+                     "CGROUP_V2 build would fail at server start")
+        if not cg.cpu.writable or not cg.freezer.writable:
+            notes.append("cgroup v1 controllers are not writable by this user; "
+                         "the server needs root to use them")
+        if tc.hwloc_ok:
+            notes.append("CPU binding is available (make LT_CPU_BIND=1); it is "
+                         "not enabled by default")
+        else:
+            notes.append("CPU binding is unavailable: hwloc/lstopo not installed")
+        return "release", notes
+
+    notes.append("no usable cgroups controller found: a release build will "
+                 "refuse to start; only the debug channel can run here")
+    return "debug", notes
+
+
+def propose_global_config(cpu: Detected, mode: str) -> dict[str, str]:
+    cpu_bind = MODES[mode]["cpu_bind"]
+    return {
+        "LT_SLOTS": str(propose_slots(cpu, cpu_bind)),
+        "LT_MAX_WALL_TIME": "604800",
+        "LT_FIRST_JOBID": "1000",
+        "LT_LOGFILE_PATH": "./logs",
+        "LT_SQLITE_PATH": "./localtasker.db",
+        "LT_MAXFINISHED": "1000",
+        "LT_MAXCONN": "128",
+    }
+
+
+def propose_users(cpu: Detected, mode: str) -> dict[str, dict[str, str]]:
+    slots = propose_slots(cpu, MODES[mode]["cpu_bind"])
+    per_user = max(1, min(10, slots))
+    users = {"root": {"slots": str(per_user), "max_wall_time": "604800"}}
+    current = os.environ.get("USER") or os.environ.get("LOGNAME")
+    if current and current != "root":
+        users[current] = {"slots": str(per_user)}
+    return users
+
+
+# ---------------------------------------------------------------------------
+# Prompting
+# ---------------------------------------------------------------------------
+
+
+class Prompter:
+    def __init__(self, assume_yes: bool):
+        self.assume_yes = assume_yes
+        self.interactive = sys.stdin.isatty() and not assume_yes
+
+    def ask(self, question: str, default: str, valid: tuple[str, ...] = ()) -> str:
+        if not self.interactive:
+            print(f"  {question} [{default}] -> {default}")
+            return default
+        while True:
+            suffix = f" [{default}]" if default else ""
+            try:
+                answer = input(f"  {question}{suffix}\n    > ").strip()
+            except EOFError:
+                print()
+                return default
+            if not answer:
+                return default
+            if valid and answer not in valid:
+                print(f"    {style('please answer one of: ' + ', '.join(valid), YELLOW)}")
+                continue
+            return answer
+
+    def ask_int(self, question: str, default: int, low: int = 1,
+                high: int = 1000000) -> int:
+        while True:
+            raw = self.ask(question, str(default))
+            try:
+                value = int(raw)
+            except ValueError:
+                if not self.interactive:
+                    return default
+                print(f"    {style('enter a whole number', YELLOW)}")
+                continue
+            if not low <= value <= high:
+                if not self.interactive:
+                    return default
+                print(f"    {style(f'enter a number between {low} and {high}', YELLOW)}")
+                continue
+            return value
+
+    def ask_yes_no(self, question: str, default: bool) -> bool:
+        raw = self.ask(question, "y" if default else "n", ("y", "n", "Y", "N"))
+        return raw.lower() == "y"
+
+
+def describe_mode(key: str, cpu: Detected, cg: Detected, tc: Detected) -> Detected:
+    """Whether a mode can run here, and why not."""
+    mode = MODES[key]
+    reason = None
+    if mode["debug"]:
+        return Detected(key=key, runnable=True, reason=None)
+    if not tc.gnu11_ok:
+        reason = "no C compiler"
+    elif mode["cpu_bind"] and not tc.hwloc_ok:
+        reason = "hwloc/lstopo not installed (needed for topology.h)"
+    elif mode["cgroup_v2"] and not cg.v2_usable:
+        reason = "no unified cgroup v2 hierarchy on this host"
+    elif not mode["cgroup_v2"] and not cg.v1_usable:
+        reason = "no cgroups v1 controllers on this host"
+    return Detected(key=key, runnable=reason is None, reason=reason)
+
+
+# ---------------------------------------------------------------------------
+# Output files
+# ---------------------------------------------------------------------------
+
+
+def write_build_config(mode: str, cpu: Detected, cg: Detected, tc: Detected,
+                       path: Path, dry_run: bool) -> bool:
+    body = f"""\
+# build-config.mk — GENERATED by make.py. Do not edit.
+#
+# Regenerate with:  ./make.py
+#
+# This file only supplies *defaults*. The Makefile keeps the compilation rules
+# and switch semantics, and anything passed on the command line still wins, so
+# these all work regardless of what is recorded here:
+#
+#     make                  # use the defaults below
+#     make DEBUG=1          # non-root test channel
+#     make DEBUG=0          # force a release build
+#     make CGROUP_V2=0      # force cgroups v1
+#     make LT_CPU_BIND=1    # enable CPU binding
+#
+# Delete this file and a plain `make` still works (release, cgroups v1, no
+# binding). Nothing here is re-detected during a build.
+
+# Confirmed with make.py on {time.strftime("%Y-%m-%d %H:%M:%S")}
+# Host: {cpu.logical} logical CPUs ({cpu.physical} cores, {cpu.numa_nodes} NUMA
+#       nodes, SMT {'on' if cpu.smt else 'off'}), cgroups {cg.effective},
+#       cc {tc.cc_version or 'unknown'}
+# Mode: {MODES[mode]['label']}
+
+LT_DEFAULT_DEBUG      := {MODES[mode]['debug']}
+LT_DEFAULT_CGROUP_V2  := {MODES[mode]['cgroup_v2']}
+LT_DEFAULT_CPU_BIND   := {MODES[mode]['cpu_bind']}
+
+# Fallbacks applied by the Makefile when a variable is not set on the command
+# line (also used when this file is absent).
+DEBUG      ?= $(LT_DEFAULT_DEBUG)
+CGROUP_V2  ?= $(LT_DEFAULT_CGROUP_V2)
+LT_CPU_BIND ?= $(LT_DEFAULT_CPU_BIND)
+"""
+    if dry_run:
+        info(f"would write {path.name} (mode: {mode})")
+        return False
+    path.write_text(body)
+    return True
+
+
+def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
+                      cpu: Detected) -> str:
+    def comment(key: str) -> str:
+        return {
+            "LT_SLOTS": f"Maximum concurrent job slots system-wide "
+                        f"({cpu.logical} logical CPUs detected).",
+            "LT_MAX_WALL_TIME": "Per-job wall-time cap in seconds (604800 = 7 days).",
+            "LT_FIRST_JOBID": "First job ID assigned on a fresh database.",
+            "LT_LOGFILE_PATH": "Job log location: a directory, or a file path.",
+            "LT_SQLITE_PATH": "SQLite database with the queue and finished jobs.",
+            "LT_MAXFINISHED": "How many finished jobs to keep listed.",
+            "LT_MAXCONN": "Maximum concurrent client connections.",
+        }[key]
+
+    lines = [
+        "# LocalTasker configuration",
+        "#",
+        "# Generated by make.py. The server reads this file at startup, before any",
+        "# job is scheduled and before per-user limits are applied. Environment",
+        "# variables are deliberately NOT consulted for these settings.",
+        "#",
+        "# Point the server at another file with:  localtaskerhub --config PATH",
+        "# Relative paths resolve against the directory holding this file,",
+        "# not the server's working directory.",
+        "#",
+        "# Validated by:  ./tools/config-selftest.sh",
+        "",
+        "[global]",
+    ]
+    for key in GLOBAL_KEYS:
+        lines.append(f"# {comment(key)}")
+        lines.append(f"{key} = {glob[key]}")
+        lines.append("")
+    lines += [
+        "",
+        "# [user:root] is required. It holds root's own limits AND is the default",
+        "# template for every user without an explicit [user:NAME] section.",
+        "# A user value above the matching global cap is clamped to it.",
+        "[user:root]",
+    ]
+    root = users["root"]
+    lines.append(f"slots = {root['slots']}")
+    if "max_wall_time" in root:
+        lines.append(f"max_wall_time = {root['max_wall_time']}")
+    for name, values in users.items():
+        if name == "root":
+            continue
+        lines += ["", f"[user:{name}]"]
+        if "slots" in values:
+            lines.append(f"slots = {values['slots']}")
+        if "max_wall_time" in values:
+            lines.append(f"max_wall_time = {values['max_wall_time']}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def patch_config_ini(text: str, glob: dict[str, str],
+                     users: dict[str, dict[str, str]]) -> str:
+    """Update values in place, preserving the user's comments and layout.
+
+    Regenerating the whole file would throw away any notes an operator added,
+    which is exactly the "unintended overwrite" to avoid. Only the values that
+    actually change are rewritten; sections or keys that are missing get
+    appended to the right place.
+    """
+    lines = text.splitlines()
+    out: list[str] = []
+    section: str | None = None
+    seen_user: dict[str, set[str]] = {}
+    pending_glob = dict(glob)
+
+    def rebuild(line: str, key: str, value: str) -> str:
+        """Rewrite only the value, keeping key/separator spacing and comment."""
+        eq = line.index("=")
+        head = line[: eq + 1]
+        tail = line[eq + 1:]
+        # Leading whitespace after '=' is part of the file's alignment.
+        pad = tail[: len(tail) - len(tail.lstrip())]
+        comment = ""
+        gap = " "
+        for pos, char in enumerate(tail):
+            if char in "#;" and pos > 0 and tail[pos - 1].isspace():
+                comment = tail[pos:]
+                lead = len(tail[:pos]) - len(tail[:pos].rstrip())
+                gap = tail[pos - lead: pos]
+                break
+        keep = f"{gap}{comment.lstrip()}" if comment.strip() else ""
+        return f"{head}{pad}{value}{keep}"
+
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        stripped = line.strip()
+        if stripped.startswith("[") and "]" in stripped:
+            section = stripped[1:stripped.index("]")].strip()
+            out.append(line)
+            idx += 1
+            continue
+        if ("=" not in stripped or stripped.startswith("#")
+                or stripped.startswith(";")):
+            out.append(line)
+            idx += 1
+            continue
+
+        key = stripped.split("=", 1)[0].strip()
+        if section == "global" and key in glob:
+            pending_glob.pop(key, None)
+            out.append(rebuild(line, key, glob[key]))
+        elif section and section.startswith("user:"):
+            user = section[5:].strip()
+            wanted = users.get(user, {})
+            if key in wanted:
+                seen_user.setdefault(user, set()).add(key)
+                out.append(rebuild(line, key, wanted[key]))
+            else:
+                out.append(line)
+        else:
+            out.append(line)
+        idx += 1
+
+    # Append global keys that the file was missing (config.c would reject it,
+    # but a partially written file is easier to inspect than a refusal).
+    missing_glob = [k for k in GLOBAL_KEYS if k in pending_glob]
+    if missing_glob:
+        out.append("")
+        for key in missing_glob:
+            out.append(f"{key} = {pending_glob[key]}")
+
+    # Append missing user keys inside their own section, or the whole section.
+    existing_users = set()
+    for line in out:
+        stripped = line.strip()
+        if stripped.startswith("[user:") and "]" in stripped:
+            existing_users.add(stripped[6:stripped.index("]")].strip())
+    for name, values in users.items():
+        missing = [k for k in values
+                   if k not in seen_user.get(name, set())]
+        if name not in existing_users:
+            out += ["", f"[user:{name}]"]
+            out += [f"{k} = {values[k]}" for k in values]
+            continue
+        if not missing:
+            continue
+        # Insert right after the section header block of that user.
+        header = f"[user:{name}]"
+        for pos, line in enumerate(out):
+            if line.strip() == header:
+                insert_at = pos + 1
+                while (insert_at < len(out)
+                       and "=" in out[insert_at]
+                       and not out[insert_at].strip().startswith("#")):
+                    insert_at += 1
+                for offset, key in enumerate(missing):
+                    out.insert(insert_at + offset, f"{key} = {values[key]}")
+                break
+
+    return "\n".join(out) + "\n"
+
+
+def write_config_ini(path: Path, content: str, dry_run: bool) -> bool:
+    if dry_run:
+        info(f"would write {path.name}")
+        return False
+    if path.exists():
+        backup = path.with_name(path.name + ".bak")
+        shutil.copy2(path, backup)
+        info(f"previous {path.name} backed up to {backup.name}")
+    path.write_text(content)
+    return True
+
+
+def generate_topology(mode: str, dry_run: bool) -> bool:
+    """Write topology.h through gen_topology_reviewed.py for binding builds."""
+    if not MODES[mode]["cpu_bind"]:
+        return True
+    if not TOPOLOGY_GEN.is_file():
+        bad(f"{TOPOLOGY_GEN.name} not found: cannot generate topology.h")
+        return False
+    if dry_run:
+        info(f"would run {TOPOLOGY_GEN.name} -> topology.h")
+        return True
+    proc = subprocess.run([sys.executable, str(TOPOLOGY_GEN),
+                           "--output", str(TOPOLOGY_H)],
+                          cwd=str(REPO), capture_output=True, text=True)
+    if proc.returncode != 0:
+        bad("topology.h generation failed")
+        for line in (proc.stdout + proc.stderr).strip().splitlines()[-6:]:
+            info(line)
+        return False
+    summary = [ln for ln in proc.stdout.strip().splitlines()
+               if ln.startswith("NUMA nodes") or ln.startswith("Generated")]
+    ok(f"topology.h generated ({'; '.join(summary) if summary else 'ok'})")
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Reporting
+# ---------------------------------------------------------------------------
+
+
+def print_report(cpu: Detected, cg: Detected, tc: Detected,
+                 cfg: Detected | None, cfg_error: str | None,
+                 proposal: str, notes: list[str]) -> None:
+    heading("Environment")
+    print(f"  CPU topology   {cpu.logical} logical CPUs, {cpu.physical} physical "
+          f"cores, {cpu.numa_nodes} NUMA node(s), "
+          f"SMT {'on' if cpu.smt else 'off'}"
+          f"  {style('(' + cpu.source + ')', DIM)}")
+    if cpu.get("cache_counts"):
+        c = cpu.cache_counts
+        print(f"                 caches: L1 {c['L1']}, L2 {c['L2']}, L3 {c['L3']}")
+
+    v2_mark = "yes" if cg.v2_usable else ("present but no cpu controller"
+                                          if cg.v2_available else "no")
+    print(f"  cgroups v2     {v2_mark}"
+          + (f"  controllers: {' '.join(cg.v2_controllers)}"
+             if cg.v2_controllers else ""))
+    print(f"  cgroups v1     cpu={'yes' if cg.cpu.exists else 'no'}"
+          f"{'(w)' if cg.cpu.writable else ''}"
+          f"  freezer={'yes' if cg.freezer.exists else 'no'}"
+          f"{'(w)' if cg.freezer.writable else ''}"
+          f"  cpuset={'yes' if cg.cpuset.exists else 'no'}")
+    print(f"  usable backend {cg.effective}"
+          + ("" if cg.is_root else
+             f"  {style('(not root: writability checked as an unprivileged user)', DIM)}"))
+
+    print(f"  compiler       {tc.cc} {tc.cc_version or '?'}"
+          f"{'' if tc.gnu11_ok else style('  (cannot compile)', RED)}")
+    print(f"  make           {tc.make_version or 'not found'}")
+    print(f"  python3        {tc.python_version}")
+    print(f"  sqlite3        headers {'yes' if tc.sqlite_header else 'no'}, "
+          f"link {'yes' if tc.sqlite_ok else 'no'}"
+          + ("" if tc.sqlite_ok else f"  {style(tc.sqlite_msg, RED)}"))
+    print(f"  hwloc          lstopo {'yes' if tc.lstopo else 'no'}, "
+          f"hwloc-calc {'yes' if tc.hwloc_calc else 'no'}")
+
+    pids = running_server()
+    if pids:
+        warn(f"a hub is running (pid {', '.join(pids)}): `make clean` kills it")
+
+    heading("config.ini")
+    if cfg is None:
+        warn(f"not usable: {cfg_error or 'file not found'}")
+        info("a new one will be proposed")
+    else:
+        ok(f"valid — {len(cfg.users)} user section(s), "
+           f"LT_SLOTS={cfg.global_['LT_SLOTS']}")
+        for name, eff in cfg.effective.items():
+            suffix = "  (template for unlisted users)" if name == "root" else ""
+            print(f"        {name:<12} slots {eff.slots:>3} / "
+                  f"wall {eff.max_wall_time}s{suffix}")
+        for line in cfg.clamped:
+            warn(f"clamped: {line}")
+
+    heading("Build modes")
+    for key in MODE_ORDER:
+        state = describe_mode(key, cpu, cg, tc)
+        mark = style("*", GREEN) if key == proposal else " "
+        if state.runnable:
+            print(f"  {mark} {key:<16} {MODES[key]['label']}")
+            info(MODES[key]["desc"])
+        else:
+            print(f"    {key:<16} {style('unavailable', DIM)} — {state.reason}")
+
+    if notes:
+        heading("Notes")
+        for line in notes:
+            print(f"  - {line}")
+
+# ---------------------------------------------------------------------------
+# Interactive confirmation
+# ---------------------------------------------------------------------------
+
+
+def confirm_build_mode(prompter: Prompter, proposal: str, cpu: Detected,
+                       cg: Detected, tc: Detected) -> str:
+    heading("Build mode")
+    runnable = [k for k in MODE_ORDER if describe_mode(k, cpu, cg, tc).runnable]
+    if not runnable:
+        bad("no build mode can run on this host")
+        raise SystemExit(1)
+    if proposal not in runnable:
+        proposal = runnable[0]
+    if not prompter.interactive:
+        print(f"  using {proposal}")
+        return proposal
+
+    for idx, key in enumerate(runnable, 1):
+        star = style(" (recommended)", GREEN) if key == proposal else ""
+        opt = ""
+        if MODES[key]["cpu_bind"] and key != proposal:
+            opt = style("  [opt-in feature]", DIM)
+        print(f"  {idx}. {key:<16} {MODES[key]['label']}{star}{opt}")
+    default_index = runnable.index(proposal) + 1
+    raw = prompter.ask("Choose a build mode by number", str(default_index),
+                       tuple(str(i) for i in range(1, len(runnable) + 1)))
+    return runnable[int(raw) - 1]
+
+
+def confirm_global_config(prompter: Prompter, proposal: dict[str, str],
+                          existing: dict[str, str] | None) -> dict[str, str]:
+    heading("Server configuration ([global] in config.ini)")
+    result = {}
+    for key in GLOBAL_KEYS:
+        current = existing.get(key) if existing else None
+        default = current if current else proposal[key]
+        if key in ("LT_LOGFILE_PATH", "LT_SQLITE_PATH"):
+            result[key] = prompter.ask(
+                f"{key}" + ("  (existing value kept unless you type another)"
+                            if current else ""), default)
+        else:
+            result[key] = str(prompter.ask_int(
+                f"{key}" + ("  (existing value)" if current else ""),
+                int(default), 1,
+                8192 if key in ("LT_SLOTS", "LT_MAXCONN") else 1000000000))
+    return result
+
+
+def confirm_users(prompter: Prompter, proposal: dict[str, dict[str, str]],
+                  existing: dict[str, dict[str, str]] | None,
+                  global_slots: int, global_wall: int) -> dict[str, dict[str, str]]:
+    heading("Per-user limits")
+    users: dict[str, dict[str, str]] = {}
+
+    root_proposal = (existing or proposal)["root"]
+    default_slots = int(root_proposal.get("slots", proposal["root"]["slots"]))
+    default_wall = int(root_proposal.get("max_wall_time", global_wall))
+    slots = prompter.ask_int(
+        "slots for [user:root]  (also the default for unlisted users)",
+        default_slots, 1, global_slots)
+    wall = prompter.ask_int("max_wall_time for [user:root] (seconds)",
+                            default_wall, 1, global_wall)
+    users["root"] = {"slots": str(slots), "max_wall_time": str(wall)}
+
+    if existing:
+        extra = [n for n in existing if n != "root"]
+    else:
+        extra = [n for n in proposal if n != "root"]
+    for name in extra:
+        current = (existing or {}).get(name, {})
+        u_slots = prompter.ask_int(
+            f"slots for [user:{name}]  (blank/'0' keeps the inherited default)",
+            int(current.get("slots", slots)), 1, global_slots)
+        users[name] = {"slots": str(u_slots)}
+        if "max_wall_time" in current:
+            users[name]["max_wall_time"] = current["max_wall_time"]
+
+    if prompter.interactive and prompter.ask_yes_no(
+            "Add another user section?", False):
+        while True:
+            name = prompter.ask("username (blank to stop)", "")
+            if not name:
+                break
+            u_slots = prompter.ask_int(f"slots for [user:{name}]", slots, 1,
+                                       global_slots)
+            users[name] = {"slots": str(u_slots)}
+            if not prompter.ask_yes_no("Add another user section?", False):
+                break
+    return users
+
+
+# ---------------------------------------------------------------------------
+# Build
+# ---------------------------------------------------------------------------
+
+
+def run_make(jobs: int | None, dry_run: bool) -> int:
+    heading("Build")
+    cmd = ["make"]
+    if jobs and jobs > 1:
+        cmd.append(f"-j{jobs}")
+    print(f"  $ {' '.join(cmd)}")
+    if dry_run:
+        info("dry run: not building")
+        return 0
+    try:
+        proc = subprocess.run(cmd, cwd=str(REPO))
+    except OSError as exc:
+        bad(f"cannot run make: {exc}")
+        return 1
+    print()
+    if proc.returncode == 0:
+        ok("build finished")
+    else:
+        bad(f"make exited with status {proc.returncode}")
+    return proc.returncode
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Detect the environment, confirm a build configuration, "
+                    "write build-config.mk and config.ini, then run make.",
+        epilog="After the first run, plain `make` is enough; it never re-runs "
+               "this script. Command-line variables still override the "
+               "confirmed defaults.",
+    )
+    parser.add_argument("-y", "--yes", action="store_true",
+                        help="accept every proposal (non-interactive)")
+    parser.add_argument("--mode", choices=MODE_ORDER,
+                        help="set the build mode without prompting")
+    parser.add_argument("--config", type=Path, default=CONFIG_INI,
+                        help="config.ini to read/write (default: ./config.ini)")
+    parser.add_argument("--build-config", type=Path, default=BUILD_CONFIG,
+                        help="generated defaults file (default: ./build-config.mk)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="report and show proposed changes, write nothing")
+    parser.add_argument("--no-make", action="store_true",
+                        help="configure only, do not build")
+    parser.add_argument("-j", "--jobs", type=int, default=None,
+                        help="pass -jN to make")
+    parser.add_argument("--force-config", action="store_true",
+                        help="rewrite config.ini even if it already looks valid")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+
+    heading("LocalTasker setup")
+    print(f"  {style('repository:', DIM)} {REPO}")
+
+    # ---- detect ---------------------------------------------------------
+    cpu = detect_cpu_hwloc() or detect_cpu_sysfs()
+    if not cpu.logical:
+        bad("cannot determine the CPU topology (no /sys/devices/system/cpu)")
+        return 1
+    cg = detect_cgroups()
+    tc = detect_toolchain()
+
+    if not tc.gnu11_ok:
+        bad(f"no usable C compiler ({tc.cc}: {tc.gnu11_msg})")
+        info("install gcc/clang and re-run ./make.py")
+        return 1
+    if not tc.sqlite_ok:
+        bad("SQLite development files are missing or unlinkable")
+        info(f"detail: {tc.sqlite_msg}")
+        info("install libsqlite3-dev (Debian/Ubuntu) or sqlite-devel (RHEL)")
+        return 1
+
+    # ---- existing configuration ----------------------------------------
+    cfg = None
+    cfg_error = None
+    if args.config.is_file():
+        try:
+            cfg = parse_config(args.config)
+        except ConfigProblem as exc:
+            cfg_error = str(exc)
+    else:
+        cfg_error = f"{args.config.name} not found"
+
+    # ---- propose --------------------------------------------------------
+    proposal, notes = propose_mode(cpu, cg, tc)
+    if args.mode:
+        state = describe_mode(args.mode, cpu, cg, tc)
+        if not state.runnable:
+            bad(f"mode '{args.mode}' cannot run here: {state.reason}")
+            return 1
+        proposal = args.mode
+
+    print_report(cpu, cg, tc, cfg, cfg_error, proposal, notes)
+
+    prompter = Prompter(assume_yes=args.yes)
+
+    # ---- confirm --------------------------------------------------------
+    mode = confirm_build_mode(prompter, proposal, cpu, cg, tc)
+
+    existing_global = None
+    existing_users = None
+    if cfg is not None:
+        existing_global = cfg.global_
+        existing_users = {name: dict(values) for name, values in cfg.users.items()}
+
+    defaults = propose_global_config(cpu, mode)
+    if existing_global:
+        defaults = {k: existing_global.get(k, defaults[k]) for k in GLOBAL_KEYS}
+    glob = confirm_global_config(prompter, defaults, existing_global)
+
+    g_slots = int(glob["LT_SLOTS"])
+    g_wall = int(glob["LT_MAX_WALL_TIME"])
+    user_defaults = propose_users(cpu, mode)
+    users = confirm_users(prompter, user_defaults, existing_users, g_slots, g_wall)
+
+    # ---- write ----------------------------------------------------------
+    heading("Writing")
+    wrote_build = write_build_config(mode, cpu, cg, tc, args.build_config,
+                                     args.dry_run)
+    if wrote_build:
+        ok(f"{args.build_config.name} updated ({mode})")
+
+    must_write_config = (
+        cfg is None
+        or args.force_config
+        or glob != {k: (existing_global or {}).get(k) for k in GLOBAL_KEYS}
+        or users != existing_users
+    )
+    if must_write_config:
+        if args.config.is_file():
+            old_text = args.config.read_text()
+            new_ini = patch_config_ini(old_text, glob, users)
+            if old_text != new_ini:
+                write_config_ini(args.config, new_ini, args.dry_run)
+                ok(f"{args.config.name} updated (comments preserved)")
+            else:
+                info(f"{args.config.name} already up to date")
+        else:
+            new_ini = render_config_ini(glob, users, cpu)
+            write_config_ini(args.config, new_ini, args.dry_run)
+            ok(f"{args.config.name} created")
+    else:
+        info(f"{args.config.name} left untouched")
+
+    if not generate_topology(mode, args.dry_run):
+        return 1
+
+    if args.dry_run:
+        heading("Summary")
+        info(f"mode {mode}; dry run, so nothing was written or built")
+        return 0
+
+    if args.no_make:
+        heading("Next")
+        info("run `make` to build with the confirmed defaults")
+        return 0
+
+    return run_make(args.jobs, args.dry_run)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        print()
+        print("  cancelled; nothing further was written")
+        raise SystemExit(130)

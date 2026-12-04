@@ -33,3 +33,12 @@ build/
 # Generated files
 topology.h
 topology_by*.h
+
+# Generated build defaults (./make.py writes this per machine, so a checkout
+# built for cgroups v2 must not leak its mode into another host's build).
+build-config.mk
+
+# config.ini is MACHINE-LOCAL: it names real system users and absolute slots.
+# config.ini.example is the checked-in template.
+config.ini
+config.ini.bak

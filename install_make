@@ -1,4 +1,22 @@
 #!/bin/bash
+# Build and install LocalTasker system-wide.
+#
+# On a machine that has never been configured, run ./make.py first: it detects
+# the host (cgroup backend, CPU topology, toolchain) and writes build-config.mk
+# so the build matches this system. Skipping it is fine -- a plain `make` then
+# falls back to the conservative default (release, cgroups v1, no binding) --
+# but a v2-only host would produce a server that refuses to start.
+set -e
+
+if [ ! -f build-config.mk ] && [ -f make.py ]; then
+    echo "No build-config.mk yet. Run ./make.py first to match this host,"
+    echo "or continue to use the default (release, cgroups v1, no CPU binding)."
+    read -r -p "Continue with the default build? [y/N] " answer
+    case "$answer" in
+    [yY]*) ;;
+    *) echo "Aborted. Run ./make.py, then try again."; exit 1 ;;
+    esac
+fi
 
 make
 sudo make install

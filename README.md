@@ -75,10 +75,7 @@ See [CHANGELOG](CHANGELOG.md).
 ## Quick Start
 
 ```bash
-make                            # build client + server (cgroups v1, default)
-make CGROUP_V2=1                # build with cgroups v2 support
-make LT_CPU_BIND=1              # build with CPU binding (cgroups cpuset)
-make CGROUP_V2=1 LT_CPU_BIND=1  # build with both cgroups v2 + CPU binding
+./make.py                       # detect the host, confirm a build mode, build
 sudo ./localtaskerhub --daemon  # start the server as daemon (root only)
 ./localtasker -l                # list jobs
 ./localtasker sleep 30          # enqueue a job
@@ -109,11 +106,69 @@ After the job finishes, `job-<id>.info` will contain all the resolved values —
 ## Build & Install
 
 ```bash
-make                      # Build `localtasker` (client) + `localtaskerhub` (server)
-make CGROUP_V2=1          # Build with cgroups v2
+./make.py                 # one-time: detect, confirm, write config, build
+make                      # afterwards: rebuild with the confirmed defaults
 make clean                # Remove objects and both binaries
 ./install_make            # Install to /usr/local (needs root)
 ```
+
+### First-time setup: `make.py`
+
+`./make.py` inspects the machine and proposes a build that can actually run on
+it, then writes the configuration that `make` consumes:
+
+```
+scan the host  ->  CPU topology, cgroups v1/v2, toolchain, config.ini
+              ->  report + proposal (recommended mode marked)
+              ->  you confirm or adjust every value (Enter accepts)
+              ->  write config.ini and build-config.mk
+              ->  run make
+```
+
+It checks CPU/NUMA topology (hwloc when installed, sysfs otherwise), whether the
+kernel really provides cgroups v1 or v2, and that the compiler, `sqlite3`
+headers and `make` are usable. A mode the host cannot run is reported as
+unavailable with the reason instead of being offered.
+
+What it writes:
+
+| File | Purpose |
+|------|---------|
+| `config.ini` | Server runtime settings (`[global]` + `[user:NAME]`), validated before writing |
+| `build-config.mk` | The confirmed build mode, read by the Makefile as its default |
+| `topology.h` | Only for CPU-binding builds, via `gen_topology_reviewed.py` |
+
+**The Makefile is never rewritten** — `build-config.mk` only supplies defaults,
+so hand edits to the Makefile survive, and the build never re-runs detection.
+Re-running `./make.py` updates values in place, keeps your comments and layout,
+and backs up the previous `config.ini` to `config.ini.bak`.
+
+`config.ini` is machine-local (it names real system users), so it is gitignored;
+the checked-in template is `config.ini.example`. Copy it, or let `./make.py`
+write one:
+
+```bash
+cp config.ini.example config.ini    # or:
+./make.py                           # proposes values for this host
+```
+
+### Manual build modes
+
+The original switches still work and always override the generated defaults:
+
+```bash
+make                            # whatever ./make.py confirmed
+make DEBUG=1                    # non-root test channel (localtasker-debug)
+make DEBUG=0                    # force a release build
+make CGROUP_V2=1                # cgroups v2 backend
+make CGROUP_V2=0                # force cgroups v1
+make LT_CPU_BIND=1              # CPU binding (needs topology.h from hwloc)
+make CGROUP_V2=1 LT_CPU_BIND=1  # combined
+```
+
+The three switches are booleans: `1/true/yes/on` enable, `0/false/no/off` disable.
+Every variant reports itself in `localtasker -V`, the hub banner and the
+diagnostic log, because all variants link to the same binary names.
 
 `make install` installs both binaries to `$(PREFIX)/bin` plus `localtasker.1` to `$(PREFIX)/share/man/man1`. A systemd unit is provided as `localtasker.service` (it runs `localtaskerhub --daemon`).
 

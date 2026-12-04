@@ -4,6 +4,46 @@ PREFIX_LOCAL=~
 GLIBCFLAGS=#-D_XOPEN_SOURCE=500 -D__STRICT_ANSI__
 CPPFLAGS+=$(GLIBCFLAGS) -D_DEFAULT_SOURCE
 
+# ---------- defaults confirmed by make.py ----------
+# `./make.py` detects the host and writes build-config.mk, which supplies the
+# default build mode (DEBUG / CGROUP_V2 / LT_CPU_BIND). This Makefile never runs
+# detection itself, so `make` stays fast and reproducible.
+#
+# `-include` (not `include`): a plain `make` works on a fresh checkout where the
+# file has never been generated.
+#
+# The fallbacks below apply whether or not build-config.mk exists, and every
+# value can still be overridden on the command line -- `make DEBUG=1` wins over
+# anything recorded in the file.
+-include build-config.mk
+DEBUG      ?= 0
+CGROUP_V2  ?= 0
+LT_CPU_BIND ?= 0
+
+# Boolean switches, normalised. `ifdef` only asks whether a variable has a
+# non-empty value, so `make DEBUG=0` used to enable a debug build and
+# `make CGROUP_V2=0` used to compile the v2 backend. Compare the value instead:
+#   true/1/yes/on  -> enabled;  false/0/no/off/<empty> -> disabled
+LT_TRUE := true 1 yes on
+
+ifneq ($(filter $(DEBUG),$(LT_TRUE)),)
+LT_USE_DEBUG := 1
+else
+LT_USE_DEBUG := 0
+endif
+
+ifneq ($(filter $(CGROUP_V2),$(LT_TRUE)),)
+LT_USE_CGV2 := 1
+else
+LT_USE_CGV2 := 0
+endif
+
+ifneq ($(filter $(LT_CPU_BIND),$(LT_TRUE)),)
+LT_USE_BIND := 1
+else
+LT_USE_BIND := 0
+endif
+
 # Version string compiled into every object, so `localtasker -V`, the hub
 # banner (main.c/server_start.c) and the diagnostic-log banner (error.c) all
 # report the same `git describe` string. Empty outside a git checkout ->
@@ -14,10 +54,10 @@ CPPFLAGS += -DLT_VERSION=$(GIT_VERSION)
 endif
 
 CFLAGS?=-pedantic -ansi -Wall -g -std=gnu11 -fcommon -Wno-format-truncation # -DSOUND
-ifdef CGROUP_V2
+ifeq ($(LT_USE_CGV2),1)
 CFLAGS += -DCGROUP_V2
 endif
-ifdef LT_CPU_BIND
+ifeq ($(LT_USE_BIND),1)
 CFLAGS += -DLT_CPU_BIND
 LDFLAGS += -lpthread
 endif
@@ -26,13 +66,13 @@ endif
 # Every variant gets its own object directory, so switching between v1/v2 and
 # CPU-binding builds never reuses objects compiled with different defines.
 OBJDIR := obj
-ifdef CGROUP_V2
+ifeq ($(LT_USE_CGV2),1)
 OBJDIR := $(OBJDIR)-v2
 endif
-ifdef LT_CPU_BIND
+ifeq ($(LT_USE_BIND),1)
 OBJDIR := $(OBJDIR)-bind
 endif
-ifdef DEBUG
+ifeq ($(LT_USE_DEBUG),1)
 OBJDIR := $(OBJDIR)-debug
 endif
 
@@ -44,22 +84,22 @@ endif
 # build detectable: `localtasker -V`, the hub banner and the diagnostic-log
 # "server start" line all report it.
 CG_VARIANT := v1
-ifdef CGROUP_V2
+ifeq ($(LT_USE_CGV2),1)
 CG_VARIANT := v2
 endif
 BIND_VARIANT := off
-ifdef LT_CPU_BIND
+ifeq ($(LT_USE_BIND),1)
 BIND_VARIANT := on
 endif
 # DEBUG builds a non-root test channel for automated (AI) testing: no cgroup
 # usage, no root requirement, separate binaries/socket/DB so it can never
 # collide with or disturb a production install. Never use for deployment.
 DEBUG_VARIANT := release
-ifdef DEBUG
+ifeq ($(LT_USE_DEBUG),1)
 DEBUG_VARIANT := debug
 endif
 CPPFLAGS += -DLT_CG_VARIANT=$(CG_VARIANT) -DLT_BIND_VARIANT=$(BIND_VARIANT)
-ifdef DEBUG
+ifeq ($(LT_USE_DEBUG),1)
 CPPFLAGS += -DLT_DEBUG_BUILD=1
 endif
 
@@ -99,7 +139,7 @@ SERVER_OBJS = $(OBJDIR)/main.o \
 	$(OBJDIR)/sqlite.o \
 	$(OBJDIR)/cgroups.o \
 	$(OBJDIR)/vec.o
-ifdef LT_CPU_BIND
+ifeq ($(LT_USE_BIND),1)
 SERVER_OBJS += $(OBJDIR)/cpu_bind.o
 endif
 
@@ -109,7 +149,7 @@ SERVER = localtaskerhub
 # the production ./localtasker / ./localtaskerhub an admin installed. This is
 # the one place where variant separation is mandatory rather than cosmetic:
 # the debug variant is a different program (no cgroups, no root, own socket).
-ifdef DEBUG
+ifeq ($(LT_USE_DEBUG),1)
 CLIENT = localtasker-debug
 SERVER = localtaskerhub-debug
 endif
@@ -119,8 +159,11 @@ INSTALL=install -c
 # prove which variant produced them. Each link drops a marker inside its object
 # directory and removes the other variants' markers; a variant switch therefore
 # always re-links instead of silently keeping a binary built with other defines.
-VARIANT_MARKERS = obj/.linked obj-v2/.linked obj-bind/.linked obj-v2-bind/.linked \
-	obj-debug/.linked
+#
+# Collected by wildcard rather than listed: the combinations are obj, obj-v2,
+# obj-bind, obj-v2-bind and each with -debug, and a hand-written list missed
+# obj-*-debug, which let a stale debug binary survive a variant switch.
+VARIANT_MARKERS = $(wildcard obj*/.linked)
 
 all: $(CLIENT) $(SERVER)
 	@echo "  built: $(CLIENT) $(SERVER)  [$(VARIANT_SUMMARY)]"

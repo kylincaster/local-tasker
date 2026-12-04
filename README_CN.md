@@ -74,10 +74,7 @@ LocalTasker 从 [Lluís Batlle i Rossell 的 Task Spooler](https://vicerveza.hom
 ## 快速开始
 
 ```bash
-make                                # 编译客户端 + 服务端（默认 cgroups v1）
-make CGROUP_V2=1                    # 换成 cgroups v2
-make LT_CPU_BIND=1                  # 加上 NUMA CPU 绑定
-make CGROUP_V2=1 LT_CPU_BIND=1      # 全都上
+./make.py                           # 检测环境、确认编译配置、编译
 sudo ./localtaskerhub --daemon      # 启动服务端（需要 root）
 ./localtasker -l                    # 看看队列
 ./localtasker sleep 30              # 扔个任务进去
@@ -108,12 +105,58 @@ EOF" -L test_job sleep 10
 ## 编译与安装
 
 ```bash
-make                      # 编译 localtasker（客户端）+ localtaskerhub（服务端）
-make CGROUP_V2=1          # cgroups v2 编译
-make LT_CPU_BIND=1        # CPU 绑定编译
+./make.py                 # 首次：检测环境、确认配置、写 config.ini、编译
+make                      # 之后：按已确认的默认配置重新编译
 make clean                # 清理对象文件和两个二进制
 ./install_make            # 装到 /usr/local（需要 root）
 ```
+
+### 首次初始化：`make.py`
+
+`./make.py` 会先摸清这台机器的实际能力，再给出能跑得起来的编译方案：
+
+```
+扫描环境  ->  CPU 拓扑、cgroups v1/v2、编译工具链、config.ini
+          ->  打印检测报告 + 推荐配置（推荐项带标记）
+          ->  逐项确认或调整（直接回车＝接受推荐值）
+          ->  写入 config.ini 与 build-config.mk
+          ->  执行 make
+```
+
+检测内容包括 CPU/NUMA 拓扑（装了 hwloc 就用 hwloc，否则读 sysfs）、内核实际提供的是 cgroups v1 还是 v2、以及编译器 / `sqlite3` 头文件 / `make` 是否可用。**本机跑不了的编译模式会直接标为 unavailable 并给出原因**，不会静默选中。
+
+会生成三类文件：
+
+| 文件 | 作用 |
+|------|------|
+| `config.ini` | 服务端运行配置（`[global]` + `[user:NAME]`），写入前先做完整校验 |
+| `build-config.mk` | 已确认的编译模式，作为 Makefile 的默认值 |
+| `topology.h` | 仅在启用 CPU 绑定时生成（调用 `gen_topology_reviewed.py`） |
+
+**Makefile 本身永远不会被改写**——`build-config.mk` 只提供默认值，所以你对 Makefile 的手工修改会保留，编译过程也不会重新跑环境检测。重复执行 `./make.py` 是原地更新：保留你的注释和排版，并把旧 `config.ini` 备份为 `config.ini.bak`。
+
+`config.ini` 含本机真实用户名，属于机器本地文件，已被 gitignore；仓库里跟踪的是模板 `config.ini.example`：
+
+```bash
+cp config.ini.example config.ini    # 手工复制，或者：
+./make.py                           # 让 make.py 按本机情况生成
+```
+
+### 手工指定编译模式
+
+原有开关全部保留，且始终覆盖 `build-config.mk` 里的默认值：
+
+```bash
+make                            # 使用 ./make.py 确认过的默认配置
+make DEBUG=1                    # 非 root 测试通道（localtasker-debug）
+make DEBUG=0                    # 强制 release
+make CGROUP_V2=1                # cgroups v2 后端
+make CGROUP_V2=0                # 强制 cgroups v1
+make LT_CPU_BIND=1              # CPU 绑定（需要 hwloc 生成的 topology.h）
+make CGROUP_V2=1 LT_CPU_BIND=1  # 组合
+```
+
+三个开关都是布尔值：`1/true/yes/on` 开启，`0/false/no/off` 关闭。所有变体都会在 `localtasker -V`、hub banner 和诊断日志里报告自己的类型——因为不同变体链接的是同名二进制。
 
 `make install` 会把两个二进制装进 `$(PREFIX)/bin`，手册页 `localtasker.1` 装进 `$(PREFIX)/share/man/man1`。仓库里附带 systemd 单元 `localtasker.service`（`ExecStart` 为 `localtaskerhub --daemon`）。
 

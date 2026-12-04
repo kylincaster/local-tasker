@@ -97,6 +97,7 @@ struct CommandLine {
   int require_elevel;
   int no_cpu_binding;
   int no_bind_defrag;
+  int stderr_apart;
   int only_daemon;
   int start_service;
   int n_retry;

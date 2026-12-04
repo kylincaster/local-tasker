@@ -186,6 +186,14 @@ Do not store output.
 \fB\-z\fR
 Gzip the output file (unless \-n).
 .TP
+\fB\-e\fR
+Write the job's stderr to a separate file named after the output file plus
+\fB.err\fR (for example \fBlt_out.1000.err\fR). By default stderr and stdout
+are merged into the same output file. With \fB\-n\fR there is no output file,
+so \fB\-e\fR has no effect. With \fB\-z\fR only the output file is gzipped; the
+\fB.err\fR file stays plain text. If the \fB.err\fR file cannot be created the
+client prints a warning and stderr stays merged into the output file.
+.TP
 \fB\-f\fR
 Run the job in the foreground (don't daemonize).
 .TP

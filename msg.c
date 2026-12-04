@@ -212,6 +212,7 @@ void default_command_line(void) {
   command_line.should_go_background = 1;
   command_line.should_keep_finished = 1;
   command_line.gzip = 0;
+  command_line.stderr_apart = 0;
   command_line.linux_cmd = NULL;
   command_line.label = NULL;
   command_line.depend_on_size = 0;

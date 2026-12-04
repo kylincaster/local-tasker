@@ -307,6 +307,7 @@ Job options:
   -n              Discard output
   -O [name]       Set output filename
   -z              Gzip output
+  -e              Separate stderr into <output>.err (default: merged)
   -f              Run in foreground
   -d              Run after last queued job
   -D [ids]        Run after specified job IDs complete

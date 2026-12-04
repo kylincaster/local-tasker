@@ -389,6 +389,8 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
     /* Prepare path */
     int lname;
     char *outfname_full;
+    char *errpath = NULL; /* "<output>.err" when -e succeeded */
+    int errfd = -1;
 
     // if (tmpdir == NULL)
     //  tmpdir = "/tmp";
@@ -405,6 +407,26 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
      * server (and thus `localtasker -l` / `-c`) reports the real file. */
     outfd = open_job_output(&outfname_full, jobid_str, label);
 
+    /* Optional split of stderr into a sibling file ("-e"). The path is built
+     * from the output path actually used (open_job_output() may have rewritten
+     * it to $TMPDIR or /dev/null), so both files always end up together. A
+     * failure to create it is not fatal: stderr just stays merged. */
+    if (command_line.stderr_apart && command_line.store_output) {
+      errpath = (char *)malloc(strlen(outfname_full) + 5);
+      if (errpath) {
+        snprintf(errpath, strlen(outfname_full) + 5, "%s.err", outfname_full);
+        errfd = open(errpath, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        if (errfd < 0) {
+          fprintf(stderr,
+                  "localtasker: cannot write stderr file '%s' (%s); "
+                  "merging into '%s'\n",
+                  errpath, strerror(errno), outfname_full);
+          free(errpath);
+          errpath = NULL;
+        }
+      }
+    }
+
     if (command_line.gzip) {
       int p[2];
       /* We assume that all handles are closed*/
@@ -418,8 +440,16 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
       /* which go to pipe write handle */
       err = dup2(p[1], 1);
       assert(err != -1);
-      err = dup2(p[1], 2);
-      assert(err != -1);
+      if (errfd >= 0) {
+        /* "-e": stderr bypasses the gzip pipe and goes to <output>.err */
+        err = dup2(errfd, 2);
+        assert(err != -1);
+        close(errfd);
+        errfd = -1;
+      } else {
+        err = dup2(p[1], 2);
+        assert(err != -1);
+      }
       err = close(p[1]);
       assert(err == 0);
 
@@ -430,9 +460,20 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
     } else {
       /* Prepare the filename */
       dup2(outfd, 1); /* stdout */
-      dup2(outfd, 2); /* stderr */
+      if (errfd >= 0) {
+        dup2(errfd, 2); /* stderr to <output>.err */
+        close(errfd);
+        errfd = -1;
+      } else {
+        dup2(outfd, 2); /* stderr merged into stdout */
+      }
       close(outfd);
     }
+
+    /* The .err path is only needed locally; it is not part of the protocol
+     * (the caller derives it as "<Log>.err"). */
+    free(errpath);
+    errpath = NULL;
 
     /* Send the filename actually used */
     namesize = strlen(outfname_full) + 1;

@@ -2,6 +2,20 @@
 
 All notable changes to LocalTasker.
 
+## [Unreleased]
+
+### Added
+- **`-e` (separate stderr)** — writes the job's stderr to `<output>.err` next to
+  the output file (e.g. `lt_out.1000.err`). This is a fresh client-side
+  implementation: the path is derived from the output path actually used (after
+  the `$TMPDIR` / `/dev/null` fallback), it is not part of the wire protocol
+  (`-l` still reports only the output file), `-z` gzips only the output file,
+  and `-n` makes `-e` a no-op. If the `.err` file cannot be created the client
+  warns and stderr stays merged. Default behaviour is unchanged (merged).
+  The option is lowercase; the old uppercase `-E` stays unsupported, and a
+  trailing `-E` after the command is still rejected with a message pointing at
+  `-e`.
+
 ## [v2.8.0] — 2026-Q3
 
 ### Added
@@ -28,7 +42,8 @@ All notable changes to LocalTasker.
 - **Removed `-E` (separate stderr)** — the option never worked (it required an
   argument, so `ts -E cmd` failed and no `.e` file was ever written). stderr is
   always merged into the job's output file/pipe. `-E` is now reported as an
-  unknown option.
+  unknown option. (Superseded in Unreleased: a working lowercase `-e` was added
+  on top of the existing output-path fallback.)
 - **State label "timeout" → "requeue"** — PAUSE jobs with negative wall_time
   (timeout-wait) are now displayed as `requeue` in `ts -l` output, reflecting
   that they will be automatically retried after the cooldown.

@@ -172,7 +172,7 @@ void parse_opts(int argc, char **argv) {
   while (1) {
     c = getopt_long(
         argc, argv,
-        ":AXRTVhKzClnfBa:F:t:c:o:p:w:k:r:u:s:U:qi:N:J:L:dS:D:W:O:M:",
+        ":AXRTVhKzClnfeBa:F:t:c:o:p:w:k:r:u:s:U:qi:N:J:L:dS:D:W:O:M:",
         longOptions, &optionIdx);
 
     if (c == -1)
@@ -331,6 +331,9 @@ void parse_opts(int argc, char **argv) {
       break;
     case 'f':
       command_line.should_go_background = 0;
+      break;
+    case 'e':
+      command_line.stderr_apart = 1;
       break;
     case 't':
       command_line.request = c_TAIL;
@@ -527,19 +530,20 @@ void parse_opts(int argc, char **argv) {
   if (optind < argc && command_line.request == c_LIST) {
     command_line.request = c_QUEUE;
     get_command(optind, argc, argv);
-    /* The '-E' option (separate stderr) has been removed. Arguments after the
-     * command are not parsed by getopt, so a trailing '-E' there used to be
-     * passed to the command silently (and broke the job with exit 127).
-     * Reject that case explicitly; '--' always disables this check, and a
-     * '-E' in the middle of a command line is left to the command itself
-     * (e.g. "localtasker grep -E pattern file"). */
+    /* The uppercase '-E' option (separate stderr) is not supported; the
+     * lowercase '-e', placed before the command, is the supported spelling.
+     * Arguments after the command are not parsed by getopt, so a trailing
+     * '-E' there would be passed to the command silently (and broke the job
+     * with exit 127). Reject that case explicitly; '--' always disables this
+     * check, and a '-E' in the middle of a command line is left to the
+     * command itself (e.g. "localtasker grep -E pattern file"). */
     if (command_line.command.num > 0 && optind > 0 &&
         strcmp(argv[optind - 1], "--") != 0 &&
         strcmp(command_line.command.array[command_line.command.num - 1],
                "-E") == 0) {
-      error("Error: Option -E (separate stderr) has been removed. "
-            "Place localtasker options before the command, or use '--' before "
-            "the command to pass '-E' to the command itself.\n");
+      error("Error: Option -E is not supported; use the lowercase -e before "
+            "the command for separate stderr, or '--' to pass -E to the "
+            "command.\n");
     }
     // check_length
     int n_len = 0;
@@ -682,6 +686,7 @@ static void print_help(const char *cmd) {
   printf("  -n              Discard output\n");
   printf("  -O [name]       Set output filename\n");
   printf("  -z              Gzip output\n");
+  printf("  -e              Separate stderr into <output>.err\n");
   printf("  -f              Run in foreground\n");
   printf("  -d              Run after last queued job\n");
   printf("  -D [ids]        Run after specified job IDs complete\n");

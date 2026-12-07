@@ -28,12 +28,16 @@ Usage
     ./make.py --dry-run           # show what would change, write nothing
     ./make.py --no-make           # configure only, do not build
 
+    # CPU-binding builds also choose how topology.h groups cores:
+    ./make.py --mode release-bind --topology by_numa --ht
+
 Exit status: 0 on success, 1 on an environment/config problem, 2 on bad usage.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -50,6 +54,19 @@ BUILD_CONFIG = REPO / "build-config.mk"
 CONFIG_INI = REPO / "config.ini"
 TOPOLOGY_H = REPO / "topology.h"
 TOPOLOGY_GEN = REPO / "gen_topology_reviewed.py"
+
+# Grouping strategies understood by gen_topology_reviewed.py, in its own
+# preference order, with the trade-off each one makes. `by_numa` is the
+# coarsest (one group per NUMA node, memory locality preserved) and `by_core`
+# the finest.
+TOPOLOGY_STRATEGIES = {
+    "by_l2": "one group per L2 cache — the usual per-core split",
+    "by_core": "one group per physical core — finest granularity",
+    "by_l1": "one group per L1 cache — same as by_core on most x86",
+    "by_l3": "one group per L3 cache — wide groups, one per CCX/LLC",
+    "by_numa": "one group per NUMA node — widest, best memory locality",
+}
+TOPOLOGY_ORDER = tuple(TOPOLOGY_STRATEGIES)
 
 # Build modes. `needs` lists the capabilities the mode cannot work without.
 MODES = {
@@ -408,6 +425,55 @@ def _read_version(cmd: list[str], index: int) -> str:
     return parts[-1] if parts else lines[index]
 
 
+def probe_topology(include_ht: bool = False, max_groups: int = 32) -> Detected:
+    """Ask gen_topology_reviewed.py which strategies this host can support.
+
+    This runs *before* any question is asked, so a broken generator (missing
+    hwloc, unparsable lstopo XML, a topology it refuses) is reported as an
+    environment problem instead of surfacing as a failed build after the user
+    already confirmed a binding mode. `--list` writes no header; the JSON is the
+    only thing on stdout.
+    """
+    if not TOPOLOGY_GEN.is_file():
+        return Detected(ok=False, available=[], rejected={},
+                        error=f"{TOPOLOGY_GEN.name} not found")
+    cmd = [sys.executable, str(TOPOLOGY_GEN), "--list"]
+    if include_ht:
+        cmd.append("--ht")
+    cmd += ["--max-groups", str(max_groups)]
+    try:
+        proc = subprocess.run(cmd, cwd=str(REPO), capture_output=True,
+                              text=True, timeout=90)
+    except (subprocess.SubprocessError, OSError) as exc:
+        return Detected(ok=False, available=[], rejected={},
+                        error=f"cannot run {TOPOLOGY_GEN.name}: {exc}")
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return Detected(ok=False, available=[], rejected={},
+                        error=detail[-1] if detail else
+                        f"exit {proc.returncode}")
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return Detected(ok=False, available=[], rejected={},
+                        error=f"unparsable {TOPOLOGY_GEN.name} output: {exc}")
+
+    available = [item for item in payload.get("available", [])
+                 if item.get("strategy") in TOPOLOGY_STRATEGIES]
+    if not available:
+        return Detected(ok=False, available=[], rejected=payload.get("rejected", {}),
+                        system=payload.get("system", {}),
+                        error="no strategy produced a usable topology")
+    return Detected(
+        ok=True,
+        available=available,
+        rejected=payload.get("rejected", {}),
+        system=payload.get("system", {}),
+        default=payload.get("default"),
+        error=None,
+    )
+
+
 def running_server() -> list[str]:
     """PIDs of a running hub. `make clean` runs killall, so warn before that."""
     pids = []
@@ -558,15 +624,24 @@ def parse_config(path: Path) -> Detected:
 # ---------------------------------------------------------------------------
 
 
-def propose_slots(cpu: Detected, cpu_bind: bool) -> int:
+def propose_slots(cpu: Detected, cpu_bind: bool,
+                  topology_cpus: int | None = None) -> int:
     """Slot budget. With CPU binding a slot is glued to a core group, so the
     physical core count is the honest ceiling; otherwise jobs merely share the
-    machine and the logical CPU count is the useful number."""
-    base = cpu.physical if cpu_bind else cpu.logical
+    machine and the logical CPU count is the useful number.
+
+    Once topology.h has been chosen, its own CPU count is the tighter truth:
+    `--ht` with a wide grouping offers more CPUs than `cpu.physical`, and a
+    host whose allowed cpuset omits some CPUs offers fewer.
+    """
+    base = (topology_cpus if cpu_bind and topology_cpus
+            else cpu.physical if cpu_bind
+            else cpu.logical)
     return max(1, base)
 
 
-def propose_mode(cpu: Detected, cg: Detected, tc: Detected) -> tuple[str, list[str]]:
+def propose_mode(cpu: Detected, cg: Detected, tc: Detected,
+                 topo: Detected | None = None) -> tuple[str, list[str]]:
     """Pick the build mode that matches this host's cgroup backend.
 
     Deliberately conservative: CPU binding is never enabled automatically. It is
@@ -578,6 +653,18 @@ def propose_mode(cpu: Detected, cg: Detected, tc: Detected) -> tuple[str, list[s
     """
     notes: list[str] = []
 
+    def binding_note() -> None:
+        if topo is not None and topo.ok:
+            count = len(topo.available)
+            notes.append(f"CPU binding is available ({count} grouping "
+                         f"strateg{'y' if count == 1 else 'ies'} from "
+                         f"{TOPOLOGY_GEN.name}); it is not enabled by default")
+        elif not tc.hwloc_ok:
+            notes.append("CPU binding is unavailable: hwloc/lstopo not installed")
+        else:
+            notes.append("CPU binding is unavailable: topology.h cannot be "
+                         f"generated ({topo.error if topo else 'unknown reason'})")
+
     if not tc.gnu11_ok:
         notes.append("no working C compiler: nothing can be built")
         return "release", notes
@@ -586,9 +673,7 @@ def propose_mode(cpu: Detected, cg: Detected, tc: Detected) -> tuple[str, list[s
         if not cg.v1_usable:
             notes.append("host is cgroups v2 only: a v1 build would fail at "
                          "server start")
-        if tc.hwloc_ok:
-            notes.append("CPU binding is available (make LT_CPU_BIND=1); it is "
-                         "not enabled by default")
+        binding_note()
         return "release-v2", notes
 
     if cg.v1_usable:
@@ -597,11 +682,7 @@ def propose_mode(cpu: Detected, cg: Detected, tc: Detected) -> tuple[str, list[s
         if not cg.cpu.writable or not cg.freezer.writable:
             notes.append("cgroup v1 controllers are not writable by this user; "
                          "the server needs root to use them")
-        if tc.hwloc_ok:
-            notes.append("CPU binding is available (make LT_CPU_BIND=1); it is "
-                         "not enabled by default")
-        else:
-            notes.append("CPU binding is unavailable: hwloc/lstopo not installed")
+        binding_note()
         return "release", notes
 
     notes.append("no usable cgroups controller found: a release build will "
@@ -609,21 +690,23 @@ def propose_mode(cpu: Detected, cg: Detected, tc: Detected) -> tuple[str, list[s
     return "debug", notes
 
 
-def propose_global_config(cpu: Detected, mode: str) -> dict[str, str]:
+def propose_global_config(cpu: Detected, mode: str,
+                          topology_cpus: int | None = None) -> dict[str, str]:
     cpu_bind = MODES[mode]["cpu_bind"]
     return {
-        "LT_SLOTS": str(propose_slots(cpu, cpu_bind)),
+        "LT_SLOTS": str(propose_slots(cpu, cpu_bind, topology_cpus)),
         "LT_MAX_WALL_TIME": "604800",
         "LT_FIRST_JOBID": "1000",
         "LT_LOGFILE_PATH": "./logs",
         "LT_SQLITE_PATH": "./local-tasker.db",
         "LT_MAXFINISHED": "1000",
-        "LT_MAXCONN": "128",
+        "LT_MAXCONN": "1000",
     }
 
 
-def propose_users(cpu: Detected, mode: str) -> dict[str, dict[str, str]]:
-    slots = propose_slots(cpu, MODES[mode]["cpu_bind"])
+def propose_users(cpu: Detected, mode: str,
+                  topology_cpus: int | None = None) -> dict[str, dict[str, str]]:
+    slots = propose_slots(cpu, MODES[mode]["cpu_bind"], topology_cpus)
     per_user = max(1, min(10, slots))
     users = {"root": {"slots": str(per_user), "max_wall_time": "604800"}}
     current = os.environ.get("USER") or os.environ.get("LOGNAME")
@@ -683,7 +766,8 @@ class Prompter:
         return raw.lower() == "y"
 
 
-def describe_mode(key: str, cpu: Detected, cg: Detected, tc: Detected) -> Detected:
+def describe_mode(key: str, cpu: Detected, cg: Detected, tc: Detected,
+                  topo: Detected | None = None) -> Detected:
     """Whether a mode can run here, and why not."""
     mode = MODES[key]
     reason = None
@@ -691,8 +775,11 @@ def describe_mode(key: str, cpu: Detected, cg: Detected, tc: Detected) -> Detect
         return Detected(key=key, runnable=True, reason=None)
     if not tc.gnu11_ok:
         reason = "no C compiler"
-    elif mode["cpu_bind"] and not tc.hwloc_ok:
-        reason = "hwloc/lstopo not installed (needed for topology.h)"
+    elif mode["cpu_bind"] and not (topo is not None and topo.ok):
+        # The binding build compiles #include "topology.h", so a working
+        # generator is a hard prerequisite -- not just hwloc being installed.
+        reason = (f"topology.h cannot be generated ({topo.error})" if topo is not None
+                  and topo.error else "hwloc/lstopo not installed (needed for topology.h)")
     elif mode["cgroup_v2"] and not cg.v2_usable:
         reason = "no unified cgroup v2 hierarchy on this host"
     elif not mode["cgroup_v2"] and not cg.v1_usable:
@@ -705,8 +792,26 @@ def describe_mode(key: str, cpu: Detected, cg: Detected, tc: Detected) -> Detect
 # ---------------------------------------------------------------------------
 
 
+def read_build_config(path: Path) -> dict[str, str]:
+    """Read the values make.py previously recorded in build-config.mk.
+
+    Only the topology choice is needed here, but it has to survive a re-run:
+    silently resetting a hand-picked grouping strategy (or the SMT flag) would
+    change the CPU layout of every subsequent job.
+    """
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for line in path.read_text(errors="replace").splitlines():
+        m = re.match(r"\s*LT_DEFAULT_TOPOLOGY(_HT)?\s*:?=\s*(\S+)", line)
+        if m:
+            values["ht" if m.group(1) else "strategy"] = m.group(2)
+    return values
+
+
 def write_build_config(mode: str, cpu: Detected, cg: Detected, tc: Detected,
-                       path: Path, dry_run: bool) -> bool:
+                       path: Path, dry_run: bool,
+                       topology: tuple[str, bool] | None = None) -> bool:
     body = f"""\
 # build-config.mk — GENERATED by make.py. Do not edit.
 #
@@ -734,7 +839,18 @@ def write_build_config(mode: str, cpu: Detected, cg: Detected, tc: Detected,
 LT_DEFAULT_DEBUG      := {MODES[mode]['debug']}
 LT_DEFAULT_CGROUP_V2  := {MODES[mode]['cgroup_v2']}
 LT_DEFAULT_CPU_BIND   := {MODES[mode]['cpu_bind']}
+"""
 
+    if topology is not None:
+        strategy, include_ht = topology
+        body += f"""
+# topology.h is regenerated by make.py from this choice, so a re-run keeps the
+# same CPU layout instead of falling back to the automatic strategy order.
+LT_DEFAULT_TOPOLOGY    := {strategy}
+LT_DEFAULT_TOPOLOGY_HT := {1 if include_ht else 0}
+"""
+
+    body += """
 # Fallbacks applied by the Makefile when a variable is not set on the command
 # line (also used when this file is absent).
 DEBUG      ?= $(LT_DEFAULT_DEBUG)
@@ -919,19 +1035,28 @@ def write_config_ini(path: Path, content: str, dry_run: bool) -> bool:
     return True
 
 
-def generate_topology(mode: str, dry_run: bool) -> bool:
-    """Write topology.h through gen_topology_reviewed.py for binding builds."""
+def generate_topology(mode: str, strategy: str, include_ht: bool,
+                      dry_run: bool) -> bool:
+    """Write topology.h through gen_topology_reviewed.py for binding builds.
+
+    The strategy was already validated by probe_topology(), so a failure here is
+    a real error (permissions, a concurrent edit, hwloc disappearing) rather
+    than a missing prerequisite: it is reported and aborts the build.
+    """
     if not MODES[mode]["cpu_bind"]:
         return True
     if not TOPOLOGY_GEN.is_file():
         bad(f"{TOPOLOGY_GEN.name} not found: cannot generate topology.h")
         return False
+    cmd = [sys.executable, str(TOPOLOGY_GEN), strategy,
+           "--output", str(TOPOLOGY_H)]
+    if include_ht:
+        cmd.append("--ht")
     if dry_run:
-        info(f"would run {TOPOLOGY_GEN.name} -> topology.h")
+        info(f"would run {TOPOLOGY_GEN.name} {strategy}"
+             f"{' --ht' if include_ht else ''} -> topology.h")
         return True
-    proc = subprocess.run([sys.executable, str(TOPOLOGY_GEN),
-                           "--output", str(TOPOLOGY_H)],
-                          cwd=str(REPO), capture_output=True, text=True)
+    proc = subprocess.run(cmd, cwd=str(REPO), capture_output=True, text=True)
     if proc.returncode != 0:
         bad("topology.h generation failed")
         for line in (proc.stdout + proc.stderr).strip().splitlines()[-6:]:
@@ -950,7 +1075,8 @@ def generate_topology(mode: str, dry_run: bool) -> bool:
 
 def print_report(cpu: Detected, cg: Detected, tc: Detected,
                  cfg: Detected | None, cfg_error: str | None,
-                 proposal: str, notes: list[str]) -> None:
+                 proposal: str, notes: list[str],
+                 topo: Detected | None = None) -> None:
     heading("Environment")
     print(f"  CPU topology   {cpu.logical} logical CPUs, {cpu.physical} physical "
           f"cores, {cpu.numa_nodes} NUMA node(s), "
@@ -983,6 +1109,17 @@ def print_report(cpu: Detected, cg: Detected, tc: Detected,
           + ("" if tc.sqlite_ok else f"  {style(tc.sqlite_msg, RED)}"))
     print(f"  hwloc          lstopo {'yes' if tc.lstopo else 'no'}, "
           f"hwloc-calc {'yes' if tc.hwloc_calc else 'no'}")
+    if topo is not None:
+        if topo.ok:
+            strategies = ", ".join(
+                f"{item['strategy']} ({item['groups']} groups)"
+                for item in topo.available)
+            print(f"  topology.h     generatable — {strategies}")
+        else:
+            print(f"  topology.h     {style('not generatable', RED)} — {topo.error}")
+            if topo.rejected:
+                worst = next(iter(topo.rejected.items()))
+                info(f"e.g. {worst[0]}: {worst[1]}")
 
     pids = running_server()
     if pids:
@@ -1004,7 +1141,7 @@ def print_report(cpu: Detected, cg: Detected, tc: Detected,
 
     heading("Build modes")
     for key in MODE_ORDER:
-        state = describe_mode(key, cpu, cg, tc)
+        state = describe_mode(key, cpu, cg, tc, topo)
         mark = style("*", GREEN) if key == proposal else " "
         if state.runnable:
             print(f"  {mark} {key:<16} {MODES[key]['label']}")
@@ -1023,9 +1160,11 @@ def print_report(cpu: Detected, cg: Detected, tc: Detected,
 
 
 def confirm_build_mode(prompter: Prompter, proposal: str, cpu: Detected,
-                       cg: Detected, tc: Detected) -> str:
+                       cg: Detected, tc: Detected,
+                       topo: Detected | None = None) -> str:
     heading("Build mode")
-    runnable = [k for k in MODE_ORDER if describe_mode(k, cpu, cg, tc).runnable]
+    runnable = [k for k in MODE_ORDER
+                if describe_mode(k, cpu, cg, tc, topo).runnable]
     if not runnable:
         bad("no build mode can run on this host")
         raise SystemExit(1)
@@ -1045,6 +1184,93 @@ def confirm_build_mode(prompter: Prompter, proposal: str, cpu: Detected,
     raw = prompter.ask("Choose a build mode by number", str(default_index),
                        tuple(str(i) for i in range(1, len(runnable) + 1)))
     return runnable[int(raw) - 1]
+
+
+def topology_choice_cpus(topo: Detected, topo_ht: Detected | None,
+                         strategy: str, include_ht: bool) -> int | None:
+    """How many CPUs the chosen topology.h will actually offer as groups.
+
+    This is what bounds the slot budget: with CPU binding one slot takes one
+    CPU, so more slots than groups can simply never run concurrently.
+    """
+    probe = topo_ht if (include_ht and topo_ht is not None and topo_ht.ok) else topo
+    for item in probe.available:
+        if item["strategy"] == strategy:
+            return item["cpus"]
+    return None
+
+
+def confirm_topology(prompter: Prompter, topo: Detected,
+                     topo_ht: Detected | None, cpu: Detected,
+                     previous: dict[str, str],
+                     strategy_arg: str | None, ht_arg: bool | None
+                     ) -> tuple[str, bool]:
+    """Choose how topology.h groups cores, for a CPU-binding build.
+
+    The generator is run once here, before anything is written, so a host where
+    it cannot produce a topology is caught at configuration time. Only
+    strategies the generator itself validated are offered.
+    """
+    heading("CPU topology (topology.h)")
+
+    prev_strategy = previous.get("strategy")
+    prev_ht = previous.get("ht") == "1"
+    include_ht = prev_ht if ht_arg is None else ht_arg
+    probe = topo_ht if (include_ht and topo_ht is not None) else topo
+
+    if include_ht and not cpu.smt:
+        # Recording SMT=1 on a host without SMT would describe a topology that
+        # does not exist, and every later run would keep asking for it.
+        if ht_arg:
+            warn("--ht ignored: this host reports no SMT siblings")
+        include_ht = False
+        probe = topo
+
+    if not probe.ok:
+        # Only reachable when --ht was forced onto a host whose SMT variant
+        # fails; the plain variant is known to work here.
+        warn(f"SMT-inclusive topology unavailable: {probe.error}")
+        info("falling back to one PU per core")
+        include_ht = False
+        probe = topo
+
+    available = {item["strategy"]: item for item in probe.available}
+    offered = [s for s in TOPOLOGY_ORDER if s in available]
+    if not offered:
+        bad("no grouping strategy is available on this host")
+        raise SystemExit(1)
+
+    default = strategy_arg or (prev_strategy if prev_strategy in available
+                               else probe.default or offered[0])
+
+    for idx, strategy in enumerate(offered, 1):
+        item = available[strategy]
+        star = style(" (default)", GREEN) if strategy == default else ""
+        print(f"  {idx}. {strategy:<8} {item['groups']:>3} group(s), "
+              f"{item['cpus']:>3} CPU(s) total"
+              f"  {style(TOPOLOGY_STRATEGIES[strategy], DIM)}{star}")
+    for strategy, reason in probe.rejected.items():
+        print(f"     {strategy:<8} {style('unavailable', DIM)} — {reason}")
+
+    if strategy_arg:
+        if strategy_arg not in available:
+            bad(f"--topology {strategy_arg} is not available on this host")
+            raise SystemExit(1)
+        strategy = strategy_arg
+        print(f"  using {strategy} (from --topology)")
+    else:
+        raw = prompter.ask("Choose a grouping strategy by number or name",
+                           str(offered.index(default) + 1),
+                           tuple(str(i) for i in range(1, len(offered) + 1))
+                           + tuple(offered))
+        strategy = offered[int(raw) - 1] if raw.isdigit() else raw
+
+    if cpu.smt and ht_arg is None:
+        include_ht = prompter.ask_yes_no(
+            "Include SMT siblings in each group?", include_ht)
+    info(f"{strategy}{' with SMT siblings' if include_ht else ', one PU per core'}"
+         f" -> topology.h")
+    return strategy, include_ht
 
 
 def confirm_global_config(prompter: Prompter, proposal: dict[str, str],
@@ -1153,6 +1379,15 @@ def parse_args() -> argparse.Namespace:
                         help="accept every proposal (non-interactive)")
     parser.add_argument("--mode", choices=MODE_ORDER,
                         help="set the build mode without prompting")
+    parser.add_argument("--topology", choices=TOPOLOGY_ORDER,
+                        help="topology.h grouping strategy for a CPU-binding "
+                             "build (default: probe, then keep the previous "
+                             "choice)")
+    parser.add_argument("--ht", dest="topology_ht", action="store_true",
+                        default=None,
+                        help="include SMT siblings in each topology group")
+    parser.add_argument("--no-ht", dest="topology_ht", action="store_false",
+                        help="one PU per physical core (default)")
     parser.add_argument("--config", type=Path, default=CONFIG_INI,
                         help="config.ini to read/write (default: ./config.ini)")
     parser.add_argument("--build-config", type=Path, default=BUILD_CONFIG,
@@ -1203,21 +1438,41 @@ def main() -> int:
     else:
         cfg_error = f"{args.config.name} not found"
 
+    # ---- topology probe --------------------------------------------------
+    # Runs before any prompt: a broken generator must be an environment
+    # problem reported up front, not a build failure after the user confirmed
+    # a binding mode. Cheap (one lstopo run) and skipped on non-/usr/bin python.
+    previous_topology = read_build_config(args.build_config)
+    want_ht = (args.topology_ht if args.topology_ht is not None
+               else previous_topology.get("ht") == "1")
+    topo = probe_topology(include_ht=False)
+    topo_ht = probe_topology(include_ht=True) if (want_ht and cpu.smt) else None
+
     # ---- propose --------------------------------------------------------
-    proposal, notes = propose_mode(cpu, cg, tc)
+    proposal, notes = propose_mode(cpu, cg, tc, topo)
     if args.mode:
-        state = describe_mode(args.mode, cpu, cg, tc)
+        state = describe_mode(args.mode, cpu, cg, tc, topo)
         if not state.runnable:
             bad(f"mode '{args.mode}' cannot run here: {state.reason}")
             return 1
         proposal = args.mode
 
-    print_report(cpu, cg, tc, cfg, cfg_error, proposal, notes)
+    print_report(cpu, cg, tc, cfg, cfg_error, proposal, notes, topo)
 
     prompter = Prompter(assume_yes=args.yes)
 
     # ---- confirm --------------------------------------------------------
-    mode = confirm_build_mode(prompter, proposal, cpu, cg, tc)
+    mode = confirm_build_mode(prompter, proposal, cpu, cg, tc, topo)
+
+    topology: tuple[str, bool] | None = None
+    topology_cpus: int | None = None
+    if MODES[mode]["cpu_bind"]:
+        topology = confirm_topology(prompter, topo, topo_ht, cpu,
+                                    previous_topology,
+                                    args.topology, args.topology_ht)
+        topology_cpus = topology_choice_cpus(topo, topo_ht, *topology)
+    elif args.topology:
+        info(f"--topology {args.topology} ignored: {mode} does not bind CPUs")
 
     existing_global = None
     existing_users = None
@@ -1225,20 +1480,20 @@ def main() -> int:
         existing_global = cfg.global_
         existing_users = {name: dict(values) for name, values in cfg.users.items()}
 
-    defaults = propose_global_config(cpu, mode)
+    defaults = propose_global_config(cpu, mode, topology_cpus)
     if existing_global:
         defaults = {k: existing_global.get(k, defaults[k]) for k in GLOBAL_KEYS}
     glob = confirm_global_config(prompter, defaults, existing_global)
 
     g_slots = int(glob["LT_SLOTS"])
     g_wall = int(glob["LT_MAX_WALL_TIME"])
-    user_defaults = propose_users(cpu, mode)
+    user_defaults = propose_users(cpu, mode, topology_cpus)
     users = confirm_users(prompter, user_defaults, existing_users, g_slots, g_wall)
 
     # ---- write ----------------------------------------------------------
     heading("Writing")
     wrote_build = write_build_config(mode, cpu, cg, tc, args.build_config,
-                                     args.dry_run)
+                                     args.dry_run, topology)
     if wrote_build:
         ok(f"{args.build_config.name} updated ({mode})")
 
@@ -1264,8 +1519,9 @@ def main() -> int:
     else:
         info(f"{args.config.name} left untouched")
 
-    if not generate_topology(mode, args.dry_run):
-        return 1
+    if topology is not None:
+        if not generate_topology(mode, topology[0], topology[1], args.dry_run):
+            return 1
 
     if args.dry_run:
         heading("Summary")

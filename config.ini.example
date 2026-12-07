@@ -33,7 +33,7 @@ LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
 
 # Maximum concurrent client connections.
-LT_MAXCONN = 128
+LT_MAXCONN = 1000
 
 
 # [user:root] is required. It defines the root user's own limits AND acts as the

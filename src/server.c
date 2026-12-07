@@ -200,6 +200,13 @@ static void install_sigterm_handler() {
   sigaction(SIGTERM, &act, NULL);
 }
 
+/* fd_set-based select() cannot represent descriptors >= FD_SETSIZE: FD_SET()
+ * writes past the end of the bitmap instead of failing. So the connection cap
+ * must leave room for MARGIN *and* stay strictly below FD_SETSIZE, otherwise a
+ * high LT_MAXCONN (the 8192 hard limit is well above 1024) silently corrupts
+ * the server loop's stack. `max > FD_SETSIZE` was the wrong comparison: it let
+ * exactly FD_SETSIZE through, and FD_SETSIZE-1 is still out of range for the
+ * listen socket plus the accepted ones. */
 static int get_max_descriptors() {
   const int MARGIN = 5; /* stdin, stderr, listen socket, and whatever */
   int max;
@@ -208,7 +215,7 @@ static int get_max_descriptors() {
 
   max = config_global()->max_conn;
 
-  if (max > FD_SETSIZE)
+  if (max > FD_SETSIZE - MARGIN)
     max = FD_SETSIZE - MARGIN;
 
   /* I'd like to use OPEN_MAX or NR_OPEN, but I don't know if any
@@ -218,8 +225,8 @@ static int get_max_descriptors() {
   if (res != 0)
     warning("getrlimit for open files");
   else {
-    if (max > rlim.rlim_cur)
-      max = rlim.rlim_cur - MARGIN;
+    if (max > (int)rlim.rlim_cur - MARGIN)
+      max = (int)rlim.rlim_cur - MARGIN;
   }
 
   if (max < 1)

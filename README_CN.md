@@ -75,6 +75,8 @@ EOF" -L test_job sleep 10
 
 `./make.py` 会检查 CPU/NUMA 拓扑（有 hwloc 就用 hwloc，否则读 sysfs）、内核实际提供的 cgroups 版本，以及编译工具链。它给出编译模式和服务端配置的提案，逐项让你确认或修改（回车＝接受推荐值），然后写入 `config.ini` 和 `build-config.mk`，最后执行 `make`。本机跑不了的模式下会直接标为不可用并说明原因。
 
+`topology.h` 是 CPU 绑定编译唯一无法缺失的产物，它由现场探测生成、不进仓库。所以生成脚本在**第一个提问之前**就先试跑一次：如果 `gen_topology_reviewed.py` 在这台机器上生不出头文件（没装 hwloc/`lstopo`、拓扑读不出来），绑定模式会带着这个原因直接被标为不可用，而不是等你把问题全答完才失败。选定绑定模式后，`make.py` 会问核心如何分组——`by_l2`、`by_core`、`by_l1`、`by_l3` 或 `by_numa`，并显示每种分组得到的组数与 CPU 数；答案记进 `build-config.mk`，重跑时沿用同一套 CPU 布局。`LT_SLOTS` 也按该拓扑实际的 CPU 数给出。
+
 它从不改写 Makefile：`build-config.mk` 只提供默认值，命令行变量始终优先。重复运行是原地更新：保留你的注释，并把旧 `config.ini` 备份为 `config.ini.bak`。
 
 `config.ini` 里有真实系统用户名，已被 gitignore；仓库里跟踪的是模板 `config.ini.example`：
@@ -130,7 +132,7 @@ LT_FIRST_JOBID = 1000
 LT_LOGFILE_PATH = ./logs         # 目录，也可以是文件路径
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000            # 保留的已完成任务数
-LT_MAXCONN = 128
+LT_MAXCONN = 1000
 
 [user:root]                      # 必需；同时也是默认模板
 slots = 10

@@ -75,6 +75,8 @@ Once the job ends, `job-<id>.info` holds the resolved values — handy for loggi
 
 `./make.py` checks CPU/NUMA topology (hwloc or sysfs), the cgroups version actually available in the kernel, and the toolchain. It proposes a build mode and server configuration, asks you to confirm or adjust each value (Enter accepts), writes `config.ini` and `build-config.mk`, then runs `make`. A mode the host cannot run is reported as unavailable with the reason.
 
+`topology.h` is the one artefact a CPU-binding build cannot compile without, and it is generated from live host detection rather than shipped. So the generator is probed **before** the first question: if `gen_topology_reviewed.py` cannot produce a header on this host (no hwloc/`lstopo`, unreadable topology), the binding modes are marked unavailable with that reason instead of failing after you have already confirmed everything. When you do pick a binding mode, `make.py` asks how cores should be grouped — `by_l2`, `by_core`, `by_l1`, `by_l3` or `by_numa`, showing the group and CPU count each gives — and remembers the answer in `build-config.mk`, so a re-run keeps the same CPU layout. `LT_SLOTS` is proposed from that topology's real CPU count.
+
 It never rewrites the Makefile; `build-config.mk` only supplies defaults and command-line variables always win. Re-running it updates values in place, keeps your comments and backs up the old `config.ini` to `config.ini.bak`.
 
 `config.ini` names real system users and is gitignored; `config.ini.example` is the tracked template:
@@ -130,7 +132,7 @@ LT_FIRST_JOBID = 1000
 LT_LOGFILE_PATH = ./logs         # directory, or a file path
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000            # finished jobs retained
-LT_MAXCONN = 128
+LT_MAXCONN = 1000
 
 [user:root]                      # required; also the default template
 slots = 10

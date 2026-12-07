@@ -55,8 +55,39 @@ build mode, asks for confirmation, then writes:
 
 - `config.ini` — server runtime settings, validated against the same rules as
   `src/config.c` before writing
-- `build-config.mk` — the confirmed `DEBUG` / `CGROUP_V2` / `LT_CPU_BIND` defaults
+- `build-config.mk` — the confirmed `DEBUG` / `CGROUP_V2` / `LT_CPU_BIND` defaults,
+  plus `LT_DEFAULT_TOPOLOGY` / `LT_DEFAULT_TOPOLOGY_HT` for binding builds
 - `topology.h` — only for binding builds, via `gen_topology_reviewed.py`
+
+**The topology probe runs before the first question.** `probe_topology()` runs
+`gen_topology_reviewed.py --list` (which writes nothing and prints JSON) so a
+host where the generator cannot produce a header — missing `lstopo`, unparsable
+XML, a topology the script refuses — is reported as an environment problem and
+the binding modes are marked unavailable *before* the user confirms anything.
+Do not move header generation back to the end of the run: it used to fail only
+after every question had been answered and `config.ini` had already been
+rewritten.
+
+**The grouping strategy is a question, not a constant.** When a binding mode is
+chosen, `confirm_topology()` offers the strategies the generator itself
+validated (`by_l2`, `by_core`, `by_l1`, `by_l3`, `by_numa`, in that preference
+order), showing the group count and total CPU count each produces, and the ones
+it rejected with the reason. Two rules matter here:
+
+- The choice is persisted in `build-config.mk` and reused on a re-run. Silently
+  falling back to the automatic order would change the CPU layout of every
+  subsequent job.
+- `LT_SLOTS` is then proposed from the chosen topology's CPU count, not from
+  `cpu.physical`: with binding one slot takes one CPU, so a `by_numa` + `--ht`
+  choice offers more and a strategy that skips CPU 0 offers fewer.
+- `--ht` is only recorded on an SMT host; it is a no-op elsewhere and is
+  reported as ignored rather than written as a meaningless flag.
+
+`topology.h` lives in the **repo root**, and `src/cpu_bind.h` includes it as
+`"topology.h"`. The Makefile therefore puts the root on the include path
+(`-I.` in addition to `-Isrc`). When the sources were moved into `src/`, the
+quoted include started resolving relative to `src/` and every binding build
+failed with `topology.h: No such file or directory` — keep `-I.`.
 
 The **Makefile is never rewritten**; it does `-include build-config.mk` for
 defaults and otherwise owns all build logic. Keep it that way:
@@ -71,8 +102,13 @@ defaults and otherwise owns all build logic. Keep it that way:
   go back to `ifdef`: `ifdef` treats `DEBUG=0` as enabled, which silently
   produced a debug build for `make DEBUG=0` and a v2 backend for
   `make CGROUP_V2=0`.
-- `LT_CPU_BIND` is never proposed automatically. It needs hwloc for `topology.h`
-  and carries the MPI/cpuset caveats documented under Known Issues.
+- `LT_CPU_BIND` is never proposed automatically. It needs a working
+  `gen_topology_reviewed.py` (hwloc/`lstopo`) for `topology.h` and carries the
+  MPI/cpuset caveats documented under Known Issues.
+- A binding build without `topology.h` is caught by a Makefile rule that prints
+  how to generate it, instead of a bare missing-header error from a deep include.
+  That rule exists only under `ifeq ($(LT_USE_BIND),1)`, so a broken generator
+  can never block a non-binding build.
 - `config.ini` is **gitignored** (it names real system users); `config.ini.example`
   is the tracked template.
 
@@ -298,9 +334,12 @@ The `--physical` flag on PU queries excludes Hyper-Threading siblings (HT exclud
 python3 gen_topology_reviewed.py            # auto-select, writes topology.h
 python3 gen_topology_reviewed.py by_l2      # a specific strategy
 python3 gen_topology_reviewed.py --ht       # include SMT siblings
+python3 gen_topology_reviewed.py --list     # JSON: which strategies work here
 
-# or let make.py do it when you confirm a binding build:
+# or let make.py do it when you confirm a binding build (interactive choice of
+# grouping strategy; --topology / --ht skip the corresponding question):
 ./make.py --mode release-bind
+./make.py --mode release-bind --topology by_numa --ht
 
 python3 tools/gen_topology.py          # legacy: all non-trivial strategies
 python3 tools/gen_topology.py by_l2    # legacy: a specific strategy
@@ -308,6 +347,11 @@ cp topology_by_l2.h topology.h         # pick one and link
 make LT_CPU_BIND=1                     # build with CPU binding
 make LT_CPU_BIND=1 CGROUP_V2=1        # CPU binding + cgroups v2
 ```
+
+`--list` is what `make.py` uses to probe: it runs the same detection and
+evaluation, writes no header, and prints one JSON object (`available`,
+`rejected`, `default`, `system`) on stdout, with the human-readable progress on
+stderr. Keep that contract — `probe_topology()` parses it.
 
 ## Architecture
 
@@ -447,7 +491,7 @@ slots = 4          # max_wall_time omitted -> inherited from [user:root]
 
 Optional compile-time feature activated with `make LT_CPU_BIND=1`.
 
-1. **gen_topology_reviewed.py** (current; `./make.py` calls it) — runs `lstopo --of xml`, parses the hwloc XML, and writes `topology.h` with `#define` constants (`NUM_NODES`, `NUM_GROUPS`, `MAX_CORES_PER_GROUP`, `MAX_OS_CPU`, `MAX_GROUPS_PER_NODE`) + `TOPOLOGY_INIT` macro. `MAX_GROUPS_PER_NODE` is required: `src/cpu_bind.h` declares `int group_ids[MAX_GROUPS_PER_NODE]`, so a header without it does not compile. The older `tools/gen_topology.py` shells out to `hwloc-calc` and is kept for reference. Handles HT exclusion/inclusion. Skips trivial strategies (1:1 object-to-core mapping) and rejects duplicate topologies. Auto-selects the first valid strategy in `by_l2, by_core, by_l1, by_l3, by_numa` order.
+1. **gen_topology_reviewed.py** (current; `./make.py` calls it) — runs `lstopo --of xml`, parses the hwloc XML, and writes `topology.h` with `#define` constants (`NUM_NODES`, `NUM_GROUPS`, `MAX_CORES_PER_GROUP`, `MAX_OS_CPU`, `MAX_GROUPS_PER_NODE`) + `TOPOLOGY_INIT` macro. `MAX_GROUPS_PER_NODE` is required: `src/cpu_bind.h` declares `int group_ids[MAX_GROUPS_PER_NODE]`, so a header without it does not compile. The older `tools/gen_topology.py` shells out to `hwloc-calc` and is kept for reference. Handles HT exclusion/inclusion. Skips trivial strategies (1:1 object-to-core mapping) and rejects duplicate topologies. Defaults to the first valid strategy in `by_l2, by_core, by_l1, by_l3, by_numa` order, but `make.py` asks and passes the result explicitly, so the default order only matters for a hand-run generator.
 2. **src/cpu_bind.c** — allocator: best-fit group selection, cross-node merge. Tracks CPU ownership via `cpu_owner[]` array using real job IDs.
 3. **`cpu_bind_defrag()`** — two-phase NUMA-aware defrag triggered after each job finishes:
    - Phase 1-2: freeze quality>0 jobs, rebuild allocation state, restore quality=0 allocs
@@ -480,12 +524,19 @@ LT_FIRST_JOBID = 1000
 LT_LOGFILE_PATH = ./logs   # directory, or a file path (parent dir is the logdir)
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
-LT_MAXCONN = 128
+LT_MAXCONN = 1000
 
 [user:root]                # required; also the template for unlisted users
 slots = 10
 max_wall_time = 604800
 ```
+
+`LT_MAXCONN` is a request, not a guarantee: `get_max_descriptors()`
+(`src/server.c`) clamps it to `FD_SETSIZE - 5` because the server loop is
+`select()`-based and `FD_SET()` overwrites memory for descriptors ≥ `FD_SETSIZE`
+(1024 on glibc). So the effective ceiling is ~1019 connections no matter what
+the config says; `MAXCONN_LIMIT` (8192) only bounds absurd values. The proposal
+of 1000 sits just under that ceiling deliberately.
 
 Loading rules, all enforced in `src/config.c`:
 

@@ -153,7 +153,7 @@ LT_FIRST_JOBID = 1000      # first job ID on a fresh database
 LT_LOGFILE_PATH = ./logs   # job logs: a directory, or a file (parent becomes the logdir)
 LT_SQLITE_PATH = ./local-tasker.db   # SQLite database for the queue and finished jobs
 LT_MAXFINISHED = 1000      # how many finished jobs to keep in the list
-LT_MAXCONN = 128           # maximum concurrent client connections
+LT_MAXCONN = 1000          # maximum concurrent client connections
 
 [user:root]                # required; also the template for unlisted users
 slots = 10

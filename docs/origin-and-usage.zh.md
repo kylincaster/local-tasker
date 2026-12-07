@@ -136,7 +136,7 @@ LT_FIRST_JOBID = 1000      # 全新数据库上的第一个任务 ID
 LT_LOGFILE_PATH = ./logs   # 任务日志：目录，或文件（其父目录作为日志目录）
 LT_SQLITE_PATH = ./local-tasker.db   # 存队列和已完成任务的 SQLite 数据库
 LT_MAXFINISHED = 1000      # 已完成列表保留多少条
-LT_MAXCONN = 128           # 最大并发客户端连接数
+LT_MAXCONN = 1000          # 最大并发客户端连接数
 
 [user:root]                # 必需；同时也是未列出的用户的模板
 slots = 10

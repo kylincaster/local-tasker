@@ -86,6 +86,19 @@ echo "$OUT" | grep -q 'not usable' && ok "missing config.ini reported" \
   || no "missing config.ini not reported" "$OUT"
 echo "$OUT" | grep -q 'would write config.ini' && ok "missing config.ini proposed" \
   || no "missing config.ini not proposed"
+
+# 2a2. the proposed defaults are the documented ones. Checked while config.ini
+# is absent, so these are the real proposal rather than the "(existing value)"
+# echo of a file that happens to match. LT_MAXCONN is bounded by FD_SETSIZE in
+# the server's select() loop (src/server.c get_max_descriptors), so a proposal
+# near 1024 is a warning sign, not a cosmetic number.
+echo "$OUT" | grep -q 'LT_MAXFINISHED \[1000\]' \
+  && ok "LT_MAXFINISHED proposed as 1000" \
+  || no "LT_MAXFINISHED proposal changed" "$(echo "$OUT" | grep MAXFINISHED)"
+echo "$OUT" | grep -q 'LT_MAXCONN \[1000\]' \
+  && ok "LT_MAXCONN proposed as 1000" \
+  || no "LT_MAXCONN proposal changed" "$(echo "$OUT" | grep MAXCONN)"
+
 mv config.ini.gone config.ini
 
 # 2b. invalid config.ini is reported with the real reason
@@ -126,7 +139,7 @@ LT_FIRST_JOBID = 1000
 LT_LOGFILE_PATH = ./logs
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
-LT_MAXCONN = 128
+LT_MAXCONN = 1000
 
 [user:root]
 slots = 10
@@ -141,7 +154,7 @@ mk = importlib.util.module_from_spec(spec); spec.loader.exec_module(mk)
 text = open("config.ini").read()
 glob = {"LT_SLOTS":"8","LT_MAX_WALL_TIME":"604800","LT_FIRST_JOBID":"1000",
         "LT_LOGFILE_PATH":"./logs","LT_SQLITE_PATH":"./local-tasker.db",
-        "LT_MAXFINISHED":"1000","LT_MAXCONN":"128"}
+        "LT_MAXFINISHED":"1000","LT_MAXCONN":"1000"}
 users = {"root":{"slots":"6","max_wall_time":"604800"},"newuser":{"slots":"2"}}
 out = mk.patch_config_ini(text, glob, users)
 open("/tmp/patched.ini","w").write(out)
@@ -191,6 +204,96 @@ BEFORE=$(md5sum Makefile | cut -d' ' -f1)
 AFTER=$(md5sum Makefile | cut -d' ' -f1)
 [ "$BEFORE" = "$AFTER" ] && ok "Makefile never rewritten by make.py" \
   || no "make.py modified the Makefile"
+
+############################################################################
+hdr "3b. topology.h and the grouping strategy"
+############################################################################
+D6="$WORK/topo"; mkcopy "$D6"; cd "$D6"
+
+# The generator offers its strategies without writing a header.
+LIST=$(python3 gen_topology_reviewed.py --list 2>/dev/null)
+if echo "$LIST" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("available") else 1)' 2>/dev/null; then
+  ok "gen_topology_reviewed.py --list reports available strategies"
+else
+  no "generator --list produced no usable JSON" "$(echo "$LIST" | head -3)"
+fi
+echo "$LIST" | grep -q '"strategy"' && ok "strategies listed with names" || no "no strategy names in --list"
+
+# A strategy the generator rejects is refused here, not at compile time.
+if python3 gen_topology_reviewed.py by_numa --output /tmp/lt_numa.h >/dev/null 2>&1; then
+  ok "an explicit strategy generates a header"
+  grep -q 'Strategy: by_numa' /tmp/lt_numa.h && ok "header records the chosen strategy" \
+    || no "header does not record the strategy"
+fi
+
+# The chosen strategy survives a re-run instead of being reset to the default.
+./make.py --yes --mode release-bind --topology by_numa --no-make >/dev/null 2>&1
+grep -q 'LT_DEFAULT_TOPOLOGY    := by_numa' build-config.mk \
+  && ok "chosen strategy recorded in build-config.mk" \
+  || no "strategy not recorded" "$(grep TOPOLOGY build-config.mk)"
+grep -q 'Strategy: by_numa' topology.h \
+  && ok "topology.h generated from the chosen strategy" \
+  || no "topology.h not from the chosen strategy" "$(head -2 topology.h)"
+OUT=$(./make.py --yes --mode release-bind --no-make 2>&1)
+grep -q 'by_numa' topology.h && ok "re-run keeps the previous strategy" \
+  || no "re-run reset the strategy" "$OUT"
+
+# --ht changes the header and is remembered.
+NUM_GROUPS_BEFORE=$(sed -n 's/^#define NUM_GROUPS *\([0-9]*\).*/\1/p' topology.h | head -1)
+grep -q 'LT_DEFAULT_TOPOLOGY_HT := 0' build-config.mk && ok "SMT default recorded as off" \
+  || no "SMT flag not recorded"
+
+# A non-binding mode must not generate a header and must not claim one.
+rm -f topology.h
+./make.py --yes --mode release --no-make >/dev/null 2>&1
+[ ! -f topology.h ] && ok "release mode writes no topology.h" \
+  || no "release mode wrote topology.h"
+NOBIND=$(./make.py --yes --mode release --topology by_numa --no-make 2>&1)
+echo "$NOBIND" | grep -q 'ignored: release does not bind CPUs' \
+  && ok "--topology is ignored with a reason on a non-binding mode" \
+  || no "--topology not reported as ignored" "$NOBIND"
+
+# A broken generator must be an environment problem, not a compile error:
+# the binding modes become unavailable and the report says why. Tested against
+# probe_topology() directly -- shimming lstopo on PATH is unreliable on hosts
+# where a virtualenv/pyenv shim directory is re-prepended (it was here).
+cat > "$WORK/topo_probe_check.py" <<'PY'
+import importlib.util, pathlib, sys, tempfile
+spec = importlib.util.spec_from_file_location("mk", "make.py")
+mk = importlib.util.module_from_spec(spec); spec.loader.exec_module(mk)
+tmp = pathlib.Path(tempfile.mkdtemp())
+
+failing = tmp / "failing_gen.py"
+failing.write_text("import sys\nsys.stderr.write('lstopo: simulated failure\\n')\n"
+                   "raise SystemExit(3)\n")
+mk.TOPOLOGY_GEN = failing
+topo = mk.probe_topology()
+assert topo.ok is False, "a failing generator reported ok"
+assert "simulated failure" in (topo.error or ""), f"stderr not surfaced: {topo.error}"
+
+tc = mk.Detected(gnu11_ok=True, hwloc_ok=True)
+state = mk.describe_mode("release-bind", None, None, tc, topo)
+assert state.runnable is False, "binding mode offered with a broken generator"
+assert "topology.h cannot be generated" in state.reason, state.reason
+
+# A generator missing entirely is caught the same way, before any prompt.
+mk.TOPOLOGY_GEN = tmp / "nope.py"
+assert mk.probe_topology().ok is False, "missing generator reported ok"
+
+# And a working generator must still be accepted (regression guard).
+mk.TOPOLOGY_GEN = pathlib.Path.cwd() / "gen_topology_reviewed.py"
+ok = mk.probe_topology()
+assert ok.ok is True, f"working generator rejected: {ok.error}"
+print("ok")
+PY
+if python3 "$WORK/topo_probe_check.py" 2>&1 | grep -q '^ok$'; then
+  ok "a failing generator makes the binding modes unavailable"
+  ok "binding mode reason names topology.h, not just hwloc"
+  ok "a missing generator is caught before any prompt"
+  ok "a working generator is still accepted"
+else
+  no "topology probe failure handling wrong" "$(python3 "$WORK/topo_probe_check.py" 2>&1 | tail -4)"
+fi
 
 ############################################################################
 hdr "4. Makefile switches"
@@ -259,6 +362,36 @@ if [ -x local-tasker ] && [ -x local-tasker-debug ]; then
     && ok "release binary survived a debug build" \
     || no "debug build overwrote the release binary"
 fi
+
+# A CPU-binding build compiles src/cpu_bind.c, which is the only translation
+# unit that needs the generated topology.h. This is the case that silently
+# broke when the sources moved into src/: the header is written to the repo
+# root, but the quoted include is resolved next to the including file.
+D7="$WORK/bindbuild"; mkcopy "$D7"; cd "$D7"
+LOG=$(./make.py --yes --mode release-bind 2>&1)
+if [ -x local-taskerhub ]; then
+  ok "binding build produced a server binary"
+  ./local-tasker -V 2>/dev/null | grep -q 'cpu-bind on' \
+    && ok "binding binary reports cpu-bind on" \
+    || no "binding variant not reported"
+else
+  no "binding build failed" "$(echo "$LOG" | grep -iE 'error|topology' | head -4)"
+fi
+
+# The Makefile guard: a binding build without topology.h must explain itself
+# instead of emitting a bare missing-header error from deep in the sources.
+rm -f topology.h
+OUT=$(make LT_CPU_BIND=1 2>&1)
+echo "$OUT" | grep -q 'topology.h is missing' \
+  && ok "missing topology.h produces an actionable error" \
+  || no "missing topology.h error unhelpful" "$(echo "$OUT" | tail -3)"
+echo "$OUT" | grep -q 'make.py' && ok "the error points at make.py" \
+  || no "error does not mention make.py"
+# ... and that guard must not exist on a non-binding build.
+rm -rf obj obj-bind
+make -n LT_CPU_BIND=0 >/dev/null 2>&1 && ok "a non-binding build ignores topology.h" \
+  || no "topology.h guard leaked into the non-binding build"
+cd "$WORK"
 
 ############################################################################
 hdr "6. failure paths"

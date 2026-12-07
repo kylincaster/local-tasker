@@ -7,6 +7,11 @@ Usage:
     python3 gen_topology_reviewed.py by_l2  # choose strategy
     python3 gen_topology_reviewed.py by_l2 --ht   # include SMT siblings (--ht)
     python3 gen_topology_reviewed.py --output topology.h --max-groups 32
+    python3 gen_topology_reviewed.py --list       # report strategies as JSON
+
+--list runs the same detection as a real generation but writes nothing and
+prints one JSON object on stdout. ./make.py uses it to offer the available
+grouping strategies (and their group counts) before writing topology.h.
 
 Requires:
     lstopo (hwloc)
@@ -20,6 +25,7 @@ Notes:
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -356,7 +362,8 @@ def render_header(groups: list[dict[str, Any]], strategy: str, output: Path) -> 
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("strategy", nargs="?", choices=STRATEGIES,
                         help="Grouping strategy (default: automatic selection)")
     parser.add_argument("--ht", action="store_true",
@@ -365,7 +372,42 @@ def parse_args() -> argparse.Namespace:
                         help="Output header path (default: topology.h)")
     parser.add_argument("--max-groups", type=int, default=32,
                         help="Maximum allowed number of groups (default: 32)")
+    parser.add_argument("--list", action="store_true",
+                        help="Write no header: print the evaluated strategies "
+                             "as JSON (used by ./make.py)")
     return parser.parse_args()
+
+
+def evaluate(objects: list[dict[str, Any]], allowed: set[int], selected: set[int],
+             candidates: tuple[str, ...], max_groups: int, include_ht: bool,
+             verbose: bool) -> list[dict[str, Any]]:
+    """Run every candidate strategy and return one record per strategy.
+
+    Only valid strategies are returned; `verbose` prints the same progress
+    lines a normal run shows so a human can see why a strategy was dropped.
+    """
+    available: list[dict[str, Any]] = []
+    for strategy in candidates:
+        try:
+            groups = build_groups(strategy, objects, allowed, include_ht)
+        except TopologyError as exc:
+            if verbose:
+                print(f"  {strategy}: topology error: {exc}")
+            continue
+        if groups is None:
+            if verbose:
+                print(f"  {strategy}: unavailable")
+            continue
+        errors = validate_groups(groups, selected, max_groups, strategy)
+        if errors:
+            if verbose:
+                print(f"  {strategy}: rejected: {'; '.join(errors)}")
+            continue
+        available.append({"strategy": strategy, "groups": groups, "errors": errors})
+        if verbose:
+            print(f"  {strategy}: {len(groups)} groups, "
+                  f"{sum(len(g['pus']) for g in groups)} selected CPUs")
+    return available
 
 
 def main() -> int:
@@ -383,31 +425,54 @@ def main() -> int:
         pu_count = len(allowed)
         core_count = len([obj for obj in objects if obj["type"] == "Core"])
         numa_count = len([obj for obj in objects if obj["type"] == "NUMANode"])
-        print(f"System: {pu_count} allowed PUs, {core_count} cores, "
-              f"{numa_count} NUMA nodes; {'SMT included' if args.ht else 'one PU/core'}")
+        summary = (f"System: {pu_count} allowed PUs, {core_count} cores, "
+                   f"{numa_count} NUMA nodes; "
+                   f"{'SMT included' if args.ht else 'one PU/core'}")
+        # --list keeps stdout machine-readable: everything human goes to stderr.
+        print(summary, file=sys.stderr if args.list else sys.stdout)
 
-        if args.strategy:
-            candidates = [args.strategy]
-        else:
-            candidates = list(DEFAULT_AUTO_ORDER)
+        candidates = [args.strategy] if args.strategy else list(DEFAULT_AUTO_ORDER)
+        available = evaluate(objects, allowed, selected, tuple(candidates),
+                             args.max_groups, args.ht, verbose=not args.list)
 
-        available: list[tuple[str, list[dict[str, Any]], list[str]]] = []
-        for strategy in candidates:
-            try:
-                groups = build_groups(strategy, objects, allowed, args.ht)
-            except TopologyError as exc:
-                print(f"  {strategy}: topology error: {exc}")
-                continue
-            if groups is None:
-                print(f"  {strategy}: unavailable")
-                continue
-            errors = validate_groups(groups, selected, args.max_groups, strategy)
-            if errors:
-                print(f"  {strategy}: rejected: {'; '.join(errors)}")
-                continue
-            available.append((strategy, groups, errors))
-            print(f"  {strategy}: {len(groups)} groups, "
-                  f"{sum(len(g['pus']) for g in groups)} selected CPUs")
+        if args.list:
+            # Strategies that failed are reported too, so make.py can explain
+            # why one is not on offer instead of silently hiding it.
+            rejected: dict[str, str] = {}
+            for strategy in STRATEGIES:
+                try:
+                    groups = build_groups(strategy, objects, allowed, args.ht)
+                except TopologyError as exc:
+                    rejected[strategy] = str(exc)
+                    continue
+                if groups is None:
+                    rejected[strategy] = "no matching hwloc objects"
+                    continue
+                errors = validate_groups(groups, selected, args.max_groups, strategy)
+                if errors:
+                    rejected[strategy] = "; ".join(errors)
+            payload = {
+                "system": {
+                    "pus": pu_count,
+                    "cores": core_count,
+                    "numa_nodes": numa_count,
+                    "include_ht": args.ht,
+                    "max_groups": args.max_groups,
+                },
+                "available": [
+                    {
+                        "strategy": item["strategy"],
+                        "groups": len(item["groups"]),
+                        "cpus": sum(len(g["pus"]) for g in item["groups"]),
+                        "pus": sorted(set(p for g in item["groups"] for p in g["pus"])),
+                    }
+                    for item in available
+                ],
+                "rejected": rejected,
+                "default": available[0]["strategy"] if available else None,
+            }
+            print(json.dumps(payload, indent=2))
+            return 0 if available else 1
 
         if not available:
             raise TopologyError(
@@ -415,12 +480,9 @@ def main() -> int:
                 "or increase --max-groups."
             )
 
-        if args.strategy:
-            chosen, groups, _ = available[0]
-        else:
-            # Preserve the declared preference order; choose first valid strategy.
-            chosen, groups, _ = available[0]
-
+        # Preserve the declared preference order; choose first valid strategy.
+        chosen = available[0]["strategy"]
+        groups = available[0]["groups"]
         render_header(groups, chosen + ("_ht" if args.ht else ""), Path(args.output))
         return 0
 

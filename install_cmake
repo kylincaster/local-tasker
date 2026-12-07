@@ -4,6 +4,6 @@ rm -rf build && mkdir build && cd build || exit
 cmake -DCMAKE_BUILD_TYPE=Release ..
 make -j 3
 sudo install -c -d /usr/local/bin
-sudo install -c localtasker /usr/local/bin
+sudo install -c local-tasker /usr/local/bin
 sudo install -c -d /usr/local/share/man/man1
-sudo install -c -m 644 ../localtasker.1 /usr/local/share/man/man1
+sudo install -c -m 644 ../local-tasker.1 /usr/local/share/man/man1

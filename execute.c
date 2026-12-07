@@ -348,7 +348,7 @@ static int open_job_output(char **path, const char *jobid_str, const char *label
   fallback = (char *)malloc(flen);
   if (fallback) {
     snprintf(fallback, flen, "%s/%s.%s", tmp, base, jobid_str);
-    fprintf(stderr, "localtasker: cannot write output '%s' (%s); using '%s'\n",
+    fprintf(stderr, "local-tasker: cannot write output '%s' (%s); using '%s'\n",
             *path, strerror(saved_errno), fallback);
     /* The client has already backgrounded itself (go_background() closes fd 2),
      * so the line above is invisible. Record it where it can still be found. */
@@ -361,13 +361,13 @@ static int open_job_output(char **path, const char *jobid_str, const char *label
       return fd;
     }
     saved_errno = errno;
-    fprintf(stderr, "localtasker: cannot write output '%s' (%s); using '/dev/null'\n",
+    fprintf(stderr, "local-tasker: cannot write output '%s' (%s); using '/dev/null'\n",
             fallback, strerror(saved_errno));
     note_capture_problem("job %s: cannot write '%s' (%s); using /dev/null\n",
                          jobid_str, fallback, strerror(saved_errno));
     free(fallback);
   } else {
-    fprintf(stderr, "localtasker: cannot write output '%s' (%s); using '/dev/null'\n",
+    fprintf(stderr, "local-tasker: cannot write output '%s' (%s); using '/dev/null'\n",
             *path, strerror(saved_errno));
     note_capture_problem("job %s: cannot write '%s' (%s); using /dev/null\n",
                          jobid_str, *path, strerror(saved_errno));
@@ -437,7 +437,7 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
      * read-only (deleted cwd, read-only mount, full disk); that must never
      * abort the job. open_job_output() degrades to $TMPDIR and then to
      * /dev/null, and rewrites outfname_full to the path actually used so the
-     * server (and thus `localtasker -l` / `-c`) reports the real file. */
+     * server (and thus `local-tasker -l` / `-c`) reports the real file. */
     outfd = open_job_output(&outfname_full, jobid_str, label);
 
     /* Optional split of stderr into a sibling file ("-e"). The path is built
@@ -451,7 +451,7 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
         errfd = open(errpath, O_CREAT | O_WRONLY | O_TRUNC, 0644);
         if (errfd < 0) {
           fprintf(stderr,
-                  "localtasker: cannot write stderr file '%s' (%s); "
+                  "local-tasker: cannot write stderr file '%s' (%s); "
                   "merging into '%s'\n",
                   errpath, strerror(errno), outfname_full);
           free(errpath);
@@ -528,7 +528,7 @@ static void run_child(int fd_send_filename, const char *tmpdir, int jobid) {
     create_closed_read_on(0);
 
   /* We create a new session, so we can kill process groups as:
-       kill -- -`localtasker -p` */
+       kill -- -`local-tasker -p` */
   setsid();
 
   pid_t my_pid = getpid();
@@ -599,7 +599,7 @@ int run_job(int jobid, struct Result *res) {
     run_child(p[1], path, jobid);
     /* Not reachable, if the 'exec' of the command
      * works. Thus, command exists, etc. */
-    fprintf(stderr, "localtasker could not run the command\n");
+    fprintf(stderr, "local-tasker could not run the command\n");
     // free((char *)tmpdir);
     exit(EXIT_FAILURE);
     /* To avoid a compiler warning */

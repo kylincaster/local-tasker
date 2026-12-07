@@ -101,7 +101,7 @@ void s_init_jobids(int i) {
     jobids = (actual > 0) ? actual : ((i > 0) ? i : 1000);
 }
 
-/* Runtime: set jobid from client (e.g. localtasker -S), simple write. */
+/* Runtime: set jobid from client (e.g. local-tasker -S), simple write. */
 void s_set_jobids(int i) {
     jobids = i;
     set_jobids_DB(i);
@@ -240,7 +240,7 @@ void s_relegate_job(struct Job *p) {
  * list, removed, or never existed). Every other state — QUEUED, RUNNING,
  * PAUSE, LOCKED, WAIT, DELINK, HOLDING_CLIENT, ABNORMAL — means "not done
  * yet": pausing or requeueing a dependency must keep its dependents waiting.
- * This is what makes `localtasker --pause A` / `localtasker --requeue A` stop `localtasker -D A ...`. */
+ * This is what makes `local-tasker --pause A` / `local-tasker --requeue A` stop `local-tasker -D A ...`. */
 int job_dependency_satisfied(int jobid) {
     struct Job *dep = get_job(jobid);
     if (dep == NULL) return 1;
@@ -324,7 +324,7 @@ static int s_check_timeout(void) {
  * jobs. The caller is expected to follow with next_run_job() (server_loop does
  * so on the very next line) so the freed slots are reused immediately.
  * Without this scan, timeouts were only evaluated when a client happened to
- * hit a path that runs s_update_slots_usage() (e.g. `localtasker -l`), so a job with
+ * hit a path that runs s_update_slots_usage() (e.g. `local-tasker -l`), so a job with
  * nobody watching it ran to completion. */
 void s_check_timeouts_periodic(void) {
     s_check_timeout();
@@ -340,7 +340,7 @@ static int count_child_pids(pid_t parent_pid);
      2) no child processes (only the shell waiting)
    Fulfilling any condition → HEALTH_ABNORMAL, free cores & CPU binding.
    Otherwise → HEALTH_NORMAL (skip on future checks).
-   Does NOT freeze cgroup — localtasker -k must keep working as usual. */
+   Does NOT freeze cgroup — local-tasker -k must keep working as usual. */
 void s_check_running_health(void) {
     size_t n = vec_size(&active_jobs);
     for (size_t i = 0; i < n; i++) {
@@ -751,7 +751,7 @@ const char *jstate2string_user(const struct Job *p) {
 }
 
 /* Single place that decides how a job's command is rendered: never NULL, and
- * command_strip (the env/shell prefix localtasker prepends) is skipped when it
+ * command_strip (the env/shell prefix local-tasker prepends) is skipped when it
  * still points inside the string. Used by list.c, job_ops.c and -i output. */
 const char *job_command_shown(const struct Job *p) {
     const char *cmd;
@@ -1668,7 +1668,7 @@ int s_remove_job(int s, int *jobid, struct User *client) {
         if (*jobid == -1)
             snprintf(buff, 255, "Last job is abnormal.\n");
         else
-            snprintf(buff, 255, "Abnormal job [%i] PID: %d by `%s` (use localtasker -k to kill).\n",
+            snprintf(buff, 255, "Abnormal job [%i] PID: %d by `%s` (use local-tasker -k to kill).\n",
                      *jobid, p->pid, p->user->name);
         s_send_removejob_nok(s, buff);
         return 0;

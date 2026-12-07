@@ -1,16 +1,16 @@
 # Build artifacts
 *.o
 obj*/
-localtasker
-localtaskerhub
-localtasker-debug
-localtaskerhub-debug
-localtasker-v2
-localtaskerhub-v2
-localtasker-bind
-localtaskerhub-bind
-localtasker-v2-bind
-localtaskerhub-v2-bind
+local-tasker
+local-taskerhub
+local-tasker-debug
+local-taskerhub-debug
+local-tasker-v2
+local-taskerhub-v2
+local-tasker-bind
+local-taskerhub-bind
+local-tasker-v2-bind
+local-taskerhub-v2-bind
 # Compiled test helpers (rebuild with `make mpi_pi`)
 tools/mpi_pi
 tools/mpi_pi2

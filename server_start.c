@@ -120,7 +120,7 @@ static int ensure_single_instance(void) {
         }
         fclose(fp);
         if (is_root) {
-          printf("Error: another instance of localtasker server is already running (PID %d)\n", pid);
+          printf("Error: another instance of local-tasker server is already running (PID %d)\n", pid);
           closedir(dir);
           return -1;
         }
@@ -274,18 +274,18 @@ int ensure_server_up(void) {
    * only recognises root-owned servers, and a debug server must never fight
    * with a production one anyway (different binary, socket and DB). */
   (void)ensure_single_instance;
-  printf("Start localtasker server as daemon (debug build, non-root)\n");
+  printf("Start local-tasker server as daemon (debug build, non-root)\n");
   server_daemon();
 #else
   if (getuid() == root_UID) {
     if (command_line.only_daemon) {
-      printf("Start localtasker server in only-daemon mode\n");
+      printf("Start local-tasker server in only-daemon mode\n");
       ensure_single_instance_kill(5);
     } else {
       if (ensure_single_instance() != 0) {
-        error("Error: another localtasker server instance is already running.");
+        error("Error: another local-tasker server instance is already running.");
       }
-      printf("Start localtasker server as daemon\n");
+      printf("Start local-tasker server as daemon\n");
     }
     server_daemon();
   } else {

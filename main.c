@@ -38,8 +38,8 @@ static void print_help(const char *cmd) {
   printf("\nusage: %s [--daemon | --only-daemon] [--start-service]\n"
          "       [--no-bind] [--no-bind-defrag]\n\n",
          cmd);
-  printf("localtaskerhub is the localtasker server daemon. It is normally started for "
-         "you:\nrun your jobs with the client \"localtasker\" instead of calling localtaskerhub "
+  printf("local-taskerhub is the local-tasker server daemon. It is normally started for "
+         "you:\nrun your jobs with the client \"local-tasker\" instead of calling local-taskerhub "
          "directly.\n\n");
   printf("Options:\n");
   printf("  --config PATH   Use PATH instead of <exe dir>/config.ini\n");
@@ -126,6 +126,6 @@ int main(int argc, char **argv) {
   ensure_server_up();
   /* Only reached when a server was already running (try_connect succeeded);
    * server_daemon() does not return. */
-  printf("localtasker server is already running.\n");
+  printf("local-tasker server is already running.\n");
   return 0;
 }

@@ -415,7 +415,7 @@ def running_server() -> list[str]:
         if not entry.name.isdigit():
             continue
         cmdline = _read(str(entry / "comm"), "") or ""
-        if cmdline.startswith("localtaskerhub"):
+        if cmdline.startswith("local-taskerhub"):
             pids.append(entry.name)
     return pids
 
@@ -616,7 +616,7 @@ def propose_global_config(cpu: Detected, mode: str) -> dict[str, str]:
         "LT_MAX_WALL_TIME": "604800",
         "LT_FIRST_JOBID": "1000",
         "LT_LOGFILE_PATH": "./logs",
-        "LT_SQLITE_PATH": "./localtasker.db",
+        "LT_SQLITE_PATH": "./local-tasker.db",
         "LT_MAXFINISHED": "1000",
         "LT_MAXCONN": "128",
     }
@@ -769,7 +769,7 @@ def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
         "# job is scheduled and before per-user limits are applied. Environment",
         "# variables are deliberately NOT consulted for these settings.",
         "#",
-        "# Point the server at another file with:  localtaskerhub --config PATH",
+        "# Point the server at another file with:  local-taskerhub --config PATH",
         "# Relative paths resolve against the directory holding this file,",
         "# not the server's working directory.",
         "#",

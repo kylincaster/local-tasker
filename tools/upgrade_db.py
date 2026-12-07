@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-upgrade_db.py — localtasker SQLite 数据库升级脚本
+upgrade_db.py — local-tasker SQLite 数据库升级脚本
 
 备份原数据库，然后添加旧版本缺失的字段。
 
@@ -9,7 +9,7 @@ upgrade_db.py — localtasker SQLite 数据库升级脚本
 
 示例:
   python3 upgrade_db.py /tmp/lt.sqlite
-  python3 upgrade_db.py ./localtasker.db
+  python3 upgrade_db.py ./local-tasker.db
 """
 
 import sys

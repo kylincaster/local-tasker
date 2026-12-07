@@ -98,4 +98,4 @@ cd cpu_bind && make test
 - [ ] defrag 的质量排序和重分逻辑需要实际验证（目前只有空 vec 测试）
 - [ ] `cpu_bind_free` 中的 vec 扫描删除是 O(n)，数据量大时可优化
 - [ ] `cpu_bind_post_alloc` 的校验目前硬编码，可通过编译开关关闭
-- [ ] 与 localtasker 主项目的集成（`cpu_bind.c` 需要接入 server 的 job 生命周期）
+- [ ] 与 local-tasker 主项目的集成（`cpu_bind.c` 需要接入 server 的 job 生命周期）

@@ -1,0 +1,14 @@
+[Unit]
+Description=LocalTasker server
+After=syslog.target
+
+[Service]
+ExecStart=/usr/local/bin/local-taskerhub --daemon
+SuccessExitStatus=143
+
+[Install]
+WantedBy=multi-user.target
+
+# install 
+# 01 sudo systemctl enable /home/user/local-tasker.service
+# 02 sudo systemctl start local-tasker.service

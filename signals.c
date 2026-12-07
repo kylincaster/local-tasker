@@ -33,7 +33,7 @@ void sigint_handler(int s) {
     if (signals_child_pid) {
         kill(signals_child_pid, SIGINT);
     } else {
-        /* localtasker client killed by SIGINT */
+        /* local-tasker client killed by SIGINT */
         exit(EXIT_FAILURE);
     }
 }

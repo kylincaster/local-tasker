@@ -5,7 +5,7 @@ import psutil
 import os
 
 logfile = "/home/kylin/task-spooler/log.txt"
-lt_cmd="localtasker"
+lt_cmd="local-tasker"
 days_num = 30
 if len(sys.argv) != 1:
     days_num = int(sys.argv[2]);
@@ -61,10 +61,10 @@ for l in lines[:]:
 for i in tasks[:]:
     if i[0] == "..":
         CMD = '{} --relink {} -J {} -N {} "{}"'.format(lt_cmd, *i[1:])
-        # CMD = 'localtasker --pid {} -N {} --stime {:} "{}"'.format(*i[1:])
+        # CMD = 'local-tasker --pid {} -N {} --stime {:} "{}"'.format(*i[1:])
     else:
         CMD = '{} -L {} --relink {} -J {} -N {} "{}"'.format(lt_cmd, *i)
-        # CMD = 'localtasker -L {} --pid {} -N {} --stime {:} "{}"'.format(*i)
+        # CMD = 'local-tasker -L {} --pid {} -N {} --stime {:} "{}"'.format(*i)
     print(CMD)
     os.system(CMD)
     

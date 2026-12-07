@@ -72,7 +72,7 @@ char *get_tmp() {
     return NULL;
   }
 
-  /* Every `localtasker` invocation is a separate process: seeding rand() with
+  /* Every `local-tasker` invocation is a separate process: seeding rand() with
    * time(NULL) gave all jobs submitted within the same second the very same
    * filename, so their outputs overwrote each other. Mix in the pid and the
    * sub-second clock to make the name unique. */
@@ -538,7 +538,7 @@ void parse_opts(int argc, char **argv) {
      * '-E' there would be passed to the command silently (and broke the job
      * with exit 127). Reject that case explicitly; '--' always disables this
      * check, and a '-E' in the middle of a command line is left to the
-     * command itself (e.g. "localtasker grep -E pattern file"). */
+     * command itself (e.g. "local-tasker grep -E pattern file"). */
     if (command_line.command.num > 0 && optind > 0 &&
         strcmp(argv[optind - 1], "--") != 0 &&
         strcmp(command_line.command.array[command_line.command.num - 1],
@@ -609,7 +609,7 @@ static void print_help(const char *cmd) {
   printf("\nusage: %s [action] [-nfd] [-L <lab>] [-D <id>] [cmd...]\n\n", cmd);
   printf("Environment Variables:\n");
   printf("  LT_SOCKET        : Unix socket path (default: $TMPDIR/socket-lt.root)\n");
-  printf("  LT_SERVER_BIN    : Path to the localtaskerhub server binary (auto-launch)\n");
+  printf("  LT_SERVER_BIN    : Path to the local-taskerhub server binary (auto-launch)\n");
   printf("  LT_SERVICE_NAME  : Service name (currently: %s)\n", lt_service_name());
   printf("  LT_ENV           : Command to gather job info during enqueue\n");
   printf("  LT_ONFINISH      : Default on-finish command (overridden by --on-finish)\n");
@@ -719,14 +719,14 @@ static void get_terminal_width() {
     term_width = 80;
 }
 
-/* 定位服务端二进制：LT_SERVER_BIN 环境变量 > /proc/self/exe 同目录 localtaskerhub > PATH */
+/* 定位服务端二进制：LT_SERVER_BIN 环境变量 > /proc/self/exe 同目录 local-taskerhub > PATH */
 static const char *find_server_binary(void) {
   const char *env = getenv("LT_SERVER_BIN");
 #ifdef LT_DEBUG_BUILD
   /* A debug client must launch the debug server, never a production one. */
-  const char *hub_name = "localtaskerhub-debug";
+  const char *hub_name = "local-taskerhub-debug";
 #else
-  const char *hub_name = "localtaskerhub";
+  const char *hub_name = "local-taskerhub";
 #endif
   if (env != NULL && env[0] != '\0')
     return env;
@@ -757,11 +757,11 @@ static void exec_server_binary(void) {
     argv[i++] = (char *)"--no-bind-defrag";
   argv[i] = NULL;
   execvp(argv[0], argv);
-  error("Error: cannot start the localtaskerhub server binary ('%s'). "
-        "Set LT_SERVER_BIN or install 'localtaskerhub' next to 'localtasker'.", argv[0]);
+  error("Error: cannot start the local-taskerhub server binary ('%s'). "
+        "Set LT_SERVER_BIN or install 'local-taskerhub' next to 'local-tasker'.", argv[0]);
 }
 
-/* 连不上就（仅 root 且 --start-service 时）fork+exec 拉起 localtaskerhub，轮询等待。
+/* 连不上就（仅 root 且 --start-service 时）fork+exec 拉起 local-taskerhub，轮询等待。
  * 替代原 ensure_server_up(0) 的 fork-自身逻辑。 */
 static void client_ensure_connected(void) {
   server_socket = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -789,14 +789,14 @@ static void client_ensure_connected(void) {
            "allowed option.\n");
     may_start = 0;
   } else if (!command_line.start_service) {
-    error("Server not running. Start it with 'localtasker --start-service'.");
+    error("Server not running. Start it with 'local-tasker --start-service'.");
     may_start = 0;
   } else {
     may_start = 1;
   }
 #endif
   if (may_start) {
-    printf("start localtasker server\n");
+    printf("start local-tasker server\n");
     pid_t pid = fork();
     if (pid == 0) {
       setsid();
@@ -826,7 +826,7 @@ static void client_ensure_connected(void) {
   }
   if (try_connect(server_socket) != 0)
     error("Error: Failed to start the server.\n"
-          "Hint: install 'localtaskerhub' next to 'localtasker' or set LT_SERVER_BIN.");
+          "Hint: install 'local-taskerhub' next to 'local-tasker' or set LT_SERVER_BIN.");
 }
 
 // TODO add the benchmark for the performance.
@@ -852,7 +852,7 @@ int main(int argc, char **argv) {
   }
 
   if (command_line.request == c_DAEMON || command_line.request == c_ONLY_DAEMON)
-    exec_server_binary();            /* exec 成 localtaskerhub，不再返回 */
+    exec_server_binary();            /* exec 成 local-taskerhub，不再返回 */
   if (command_line.need_server) {
     client_ensure_connected();
     c_check_version();
@@ -864,7 +864,7 @@ int main(int argc, char **argv) {
       c_refresh_user();
       c_wait_server_lines();
     } else {
-      printf("Only the root can refresh the localtasker user configurations\n");
+      printf("Only the root can refresh the local-tasker user configurations\n");
     }
     break;
   case c_DAEMON:

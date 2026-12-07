@@ -368,7 +368,7 @@ void c_check_version() {
   int res;
 
   m.type = GET_VERSION;
-  /* Double send, so an old localtasker will answer for sure at least once */
+  /* Double send, so an old local-tasker will answer for sure at least once */
   send_msg(server_socket, &m);
   send_msg(server_socket, &m);
 
@@ -589,11 +589,11 @@ void c_shutdown_server() {
 
   struct Msg m = default_msg();
   if (client_uid != 0) {
-    printf("Only the root can shutdown the localtasker server\n");
+    printf("Only the root can shutdown the local-tasker server\n");
     return;
   }
   char buf[10];
-  printf("Do you want to kill the localtasker server? (Yes/no) ");
+  printf("Do you want to kill the local-tasker server? (Yes/no) ");
   scanf("%3s", buf);
   if (strcmp(buf, "Yes") != 0) {
     return;
@@ -609,7 +609,7 @@ void c_clear_finished() {
   struct Msg m = default_msg();
   if (client_uid == 0) {
     char buf[10];
-    printf("Do you want to clear all the finished jobs on the localtasker "
+    printf("Do you want to clear all the finished jobs on the local-tasker "
            "server? (Yes/no) ");
     scanf("%3s", buf);
     if (strcmp(buf, "Yes") != 0) {
@@ -1317,8 +1317,8 @@ void c_check_daemon() {
 
   /* Good connection */
   if (res == 0) {
-    printf("Connected to the localtasker server.\n");
+    printf("Connected to the local-tasker server.\n");
     exit(EXIT_SUCCESS);
   } else {
-    error("Error: Failed to connect to the localtasker server.\n");  }
+    error("Error: Failed to connect to the local-tasker server.\n");  }
 }

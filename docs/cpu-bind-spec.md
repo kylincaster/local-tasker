@@ -1,6 +1,6 @@
 # CPU 绑定分配器规格
 
-> 独立 `.c` 文件，review 通过后合并到 localtasker。
+> 独立 `.c` 文件，review 通过后合并到 local-tasker。
 
 ---
 

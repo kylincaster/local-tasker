@@ -282,7 +282,7 @@ void server_main(int notify_fd, char *_path) {
   process_type = SERVER;
   max_descriptors = get_max_descriptors();
   /* Arbitrary limit, that will block the enqueuing, but should allow space
-   * for usual localtasker queries */
+   * for usual local-tasker queries */
   max_jobs = max_descriptors - 5;
 
   path = _path;
@@ -951,7 +951,7 @@ static enum Break client_read(int index) {
           client_cs[i].hasjob = 0;
 
           /* We don't try to remove any notification related to
-           * 'i', because it will be for sure a localtasker client for a job */
+           * 'i', because it will be for sure a local-tasker client for a job */
           remove_connection(i);
         }
       }

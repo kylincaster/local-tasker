@@ -77,7 +77,7 @@ char *joblistdump_headers() {
 
   line = malloc(600);
   snprintf(line, 600,
-           "#!/bin/sh\n# - LocalTasker (localtasker) job dump\n"
+           "#!/bin/sh\n# - LocalTasker (local-tasker) job dump\n"
            "# This file has been created because a SIGTERM killed\n"
            "# your queue server.\n"
            "# The finished commands are listed first.\n"

@@ -44,7 +44,7 @@ else
 LT_USE_BIND := 0
 endif
 
-# Version string compiled into every object, so `localtasker -V`, the hub
+# Version string compiled into every object, so `local-tasker -V`, the hub
 # banner (main.c/server_start.c) and the diagnostic-log banner (error.c) all
 # report the same `git describe` string. Empty outside a git checkout ->
 # version.h fallback applies.
@@ -78,10 +78,10 @@ endif
 
 # ---------- build variant, baked into the binaries ----------
 # The binaries are NOT per-variant: `make CGROUP_V2=1` overwrites the same
-# ./localtaskerhub that a plain `make` produced. `make clean` does not help --
+# ./local-taskerhub that a plain `make` produced. `make clean` does not help --
 # the variant is decided by the make command line, not by leftover objects.
 # Baking the variant into every binary is what makes a stale/wrong-variant
-# build detectable: `localtasker -V`, the hub banner and the diagnostic-log
+# build detectable: `local-tasker -V`, the hub banner and the diagnostic-log
 # "server start" line all report it.
 CG_VARIANT := v1
 ifeq ($(LT_USE_CGV2),1)
@@ -143,15 +143,15 @@ ifeq ($(LT_USE_BIND),1)
 SERVER_OBJS += $(OBJDIR)/cpu_bind.o
 endif
 
-CLIENT = localtasker
-SERVER = localtaskerhub
+CLIENT = local-tasker
+SERVER = local-taskerhub
 # A debug build gets its own binaries so a `make DEBUG=1` can never overwrite
-# the production ./localtasker / ./localtaskerhub an admin installed. This is
+# the production ./local-tasker / ./local-taskerhub an admin installed. This is
 # the one place where variant separation is mandatory rather than cosmetic:
 # the debug variant is a different program (no cgroups, no root, own socket).
 ifeq ($(LT_USE_DEBUG),1)
-CLIENT = localtasker-debug
-SERVER = localtaskerhub-debug
+CLIENT = local-tasker-debug
+SERVER = local-taskerhub-debug
 endif
 INSTALL=install -c
 
@@ -191,34 +191,34 @@ $(OBJDIR)/cJSON.o : cjson/cJSON.c | $(OBJDIR)
 
 clean:
 	rm -rf obj obj-v2 obj-bind obj-v2-bind obj-debug \
-		localtasker localtaskerhub localtasker-debug localtaskerhub-debug
-	-killall localtaskerhub
+		local-tasker local-taskerhub local-tasker-debug local-taskerhub-debug
+	-killall local-taskerhub
 
 install: all
 	$(INSTALL) -d $(PREFIX)/bin
-	$(INSTALL) localtasker $(PREFIX)/bin
-	$(INSTALL) localtaskerhub $(PREFIX)/bin
+	$(INSTALL) local-tasker $(PREFIX)/bin
+	$(INSTALL) local-taskerhub $(PREFIX)/bin
 	$(INSTALL) -d $(PREFIX)/share/man/man1
-	$(INSTALL) -m 644 localtasker.1 $(PREFIX)/share/man/man1
+	$(INSTALL) -m 644 local-tasker.1 $(PREFIX)/share/man/man1
 
 install-local: all
 	$(INSTALL) -d $(PREFIX_LOCAL)/bin
-	$(INSTALL) localtasker $(PREFIX_LOCAL)/bin
-	$(INSTALL) localtaskerhub $(PREFIX_LOCAL)/bin
+	$(INSTALL) local-tasker $(PREFIX_LOCAL)/bin
+	$(INSTALL) local-taskerhub $(PREFIX_LOCAL)/bin
 	$(INSTALL) -d $(PREFIX_LOCAL)/.local/share/man/man1
-	$(INSTALL) -m 644 localtasker.1 $(PREFIX_LOCAL)/.local/share/man/man1
+	$(INSTALL) -m 644 local-tasker.1 $(PREFIX_LOCAL)/.local/share/man/man1
 
 mpi_pi: tools/mpi_pi.c
 	mpicc -O2 -fopenmp -o tools/mpi_pi tools/mpi_pi.c
 
 .PHONY: uninstall
 uninstall:
-	rm -f $(PREFIX)/bin/localtasker $(PREFIX)/bin/localtaskerhub
-	rm -f $(PREFIX)/share/man/man1/localtasker.1
+	rm -f $(PREFIX)/bin/local-tasker $(PREFIX)/bin/local-taskerhub
+	rm -f $(PREFIX)/share/man/man1/local-tasker.1
 
 uninstall-local:
-	rm -f $(PREFIX_LOCAL)/bin/localtasker $(PREFIX_LOCAL)/bin/localtaskerhub
-	rm -f $(PREFIX_LOCAL)/.local/share/man/man1/localtasker.1
+	rm -f $(PREFIX_LOCAL)/bin/local-tasker $(PREFIX_LOCAL)/bin/local-taskerhub
+	rm -f $(PREFIX_LOCAL)/.local/share/man/man1/local-tasker.1
 
 # Auto-generated header dependencies (-MMD -MP); absent on a fresh tree.
 -include $(OBJDIR)/*.d

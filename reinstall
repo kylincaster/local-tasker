@@ -1,6 +1,6 @@
 #!/bin/bash
 
-localtasker -K
+local-tasker -K
 make clean
 make
 sudo make uninstall

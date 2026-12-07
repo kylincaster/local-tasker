@@ -19,7 +19,7 @@
 
 /* A debug build is a throwaway non-root test channel: it must never read or
  * write the production database, log or user file. Defaults point into a
- * per-user /tmp directory so `make DEBUG=1 && ./localtasker-debug ...` works
+ * per-user /tmp directory so `make DEBUG=1 && ./local-tasker-debug ...` works
  * out of the box without touching anything an admin installed. */
 #ifdef LT_DEBUG_BUILD
 #define DEFAULT_BASE_DIR "/tmp/localtasker-debug"
@@ -30,7 +30,7 @@
 #define DEFAULT_BASE_DIR "/home/kylin/Public/local-tasker"
 #endif
 #define DEFAULT_LOG_PATH DEFAULT_BASE_DIR "/log.txt"
-#define DEFAULT_SQLITE_PATH DEFAULT_BASE_DIR "/localtasker.db"
+#define DEFAULT_SQLITE_PATH DEFAULT_BASE_DIR "/local-tasker.db"
 #define DEFAULT_USER_LOCK_TIME 30
 #define DEFAULT_ROOT_LOCK_TIME 86400
 #define DEFAULT_MAX_WALL_TIME 604800 /* 7 days in seconds */

@@ -24,7 +24,7 @@ mkcopy(){ # $1 = destination
   rm -rf "$1"; mkdir -p "$1"
   ( cd "$REPO" && tar -cf - \
       --exclude=obj --exclude='obj-*' --exclude=.git --exclude=build \
-      --exclude='localtasker*' --exclude='*.db*' --exclude=logs \
+      --exclude='local-tasker*' --exclude='*.db*' --exclude=logs \
       --exclude=build-config.mk --exclude='lt_out.*' --exclude=log.txt \
       . ) | ( cd "$1" && tar -xf - )
   # config.ini is machine-local; start each case from the template.
@@ -124,7 +124,7 @@ LT_SLOTS = 24   # tuned by hand
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
 LT_LOGFILE_PATH = ./logs
-LT_SQLITE_PATH = ./localtasker.db
+LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
 
@@ -140,7 +140,7 @@ spec = importlib.util.spec_from_file_location("mk", "make.py")
 mk = importlib.util.module_from_spec(spec); spec.loader.exec_module(mk)
 text = open("config.ini").read()
 glob = {"LT_SLOTS":"8","LT_MAX_WALL_TIME":"604800","LT_FIRST_JOBID":"1000",
-        "LT_LOGFILE_PATH":"./logs","LT_SQLITE_PATH":"./localtasker.db",
+        "LT_LOGFILE_PATH":"./logs","LT_SQLITE_PATH":"./local-tasker.db",
         "LT_MAXFINISHED":"1000","LT_MAXCONN":"128"}
 users = {"root":{"slots":"6","max_wall_time":"604800"},"newuser":{"slots":"2"}}
 out = mk.patch_config_ini(text, glob, users)
@@ -198,25 +198,25 @@ hdr "4. Makefile switches"
 D3="$WORK/sw"; mkcopy "$D3"; cd "$D3"
 
 objdir(){ make -n -B "$@" 2>/dev/null | grep -oE 'obj[a-z0-9-]*/' | head -1; }
-binname(){ make -n -B "$@" 2>/dev/null | grep -oE '\-o localtasker[a-z-]*' | head -1; }
+binname(){ make -n -B "$@" 2>/dev/null | grep -oE '\-o local-tasker[a-z-]*' | head -1; }
 
 # No build-config.mk: the fallback must be a plain release v1 build.
 rm -f build-config.mk
 [ "$(objdir)" = "obj/" ] && ok "no build-config.mk -> plain release build" \
   || no "fallback build mode wrong" "$(objdir)"
-[ "$(binname)" = "-o localtasker" ] && ok "fallback produces release binaries" \
+[ "$(binname)" = "-o local-tasker" ] && ok "fallback produces release binaries" \
   || no "fallback binary names wrong" "$(binname)"
 
 # Boolean normalisation: `make DEBUG=0` must NOT build a debug channel.
 for v in "" 0 false no off; do
   if [ -z "$v" ]; then arg=""; label="(unset)"; else arg="DEBUG=$v"; label="DEBUG=$v"; fi
   case "$(binname $arg)" in
-    "-o localtasker") ok "$label is a release build" ;;
+    "-o local-tasker") ok "$label is a release build" ;;
     *) no "$label produced a debug build" "$(binname $arg)" ;;
   esac
 done
 for v in 1 yes true on; do
-  [ "$(binname DEBUG=$v)" = "-o localtasker-debug" ] \
+  [ "$(binname DEBUG=$v)" = "-o local-tasker-debug" ] \
     && ok "DEBUG=$v is a debug build" || no "DEBUG=$v did not enable debug"
 done
 [ "$(objdir CGROUP_V2=0)" = "obj/" ] && ok "CGROUP_V2=0 is v1" || no "CGROUP_V2=0 not v1"
@@ -228,9 +228,9 @@ done
 
 # Generated defaults are used by a bare `make`, and the command line wins.
 ./make.py --yes --mode debug --no-make >/dev/null 2>&1
-[ "$(binname)" = "-o localtasker-debug" ] && ok "bare make uses the generated debug default" \
+[ "$(binname)" = "-o local-tasker-debug" ] && ok "bare make uses the generated debug default" \
   || no "generated default ignored" "$(binname)"
-[ "$(binname DEBUG=0)" = "-o localtasker" ] && ok "command line overrides the generated default" \
+[ "$(binname DEBUG=0)" = "-o local-tasker" ] && ok "command line overrides the generated default" \
   || no "command line did not override the default"
 
 ############################################################################
@@ -242,20 +242,20 @@ BUILD_RC=$?
 CMDS=$(echo "$LOG" | grep -cE '^(cc|gcc) ')
 [ "$BUILD_RC" -eq 0 ] && ok "make.py built successfully" \
   || no "make.py build failed" "$(echo "$LOG" | tail -12)"
-[ -x localtasker ] && ok "client binary produced" || no "client binary missing"
-[ -x localtaskerhub ] && ok "server binary produced" || no "server binary missing"
-if [ -x localtasker ]; then
-  ./localtasker -V 2>/dev/null | grep -q 'Build: cgroups v1, cpu-bind off, release' \
+[ -x local-tasker ] && ok "client binary produced" || no "client binary missing"
+[ -x local-taskerhub ] && ok "server binary produced" || no "server binary missing"
+if [ -x local-tasker ]; then
+  ./local-tasker -V 2>/dev/null | grep -q 'Build: cgroups v1, cpu-bind off, release' \
     && ok "built binary reports the confirmed variant" \
-    || no "variant banner wrong" "$(./localtasker -V 2>/dev/null | head -2)"
+    || no "variant banner wrong" "$(./local-tasker -V 2>/dev/null | head -2)"
 fi
 
 # A debug-mode build must not overwrite the release binaries.
 OUT=$(./make.py --yes --mode debug 2>&1)
-[ -x localtasker-debug ] && ok "debug build produced its own binary" \
+[ -x local-tasker-debug ] && ok "debug build produced its own binary" \
   || no "debug binary missing"
-if [ -x localtasker ] && [ -x localtasker-debug ]; then
-  ./localtasker -V 2>/dev/null | grep -q 'release' \
+if [ -x local-tasker ] && [ -x local-tasker-debug ]; then
+  ./local-tasker -V 2>/dev/null | grep -q 'release' \
     && ok "release binary survived a debug build" \
     || no "debug build overwrote the release binary"
 fi

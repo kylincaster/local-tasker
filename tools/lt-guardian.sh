@@ -8,7 +8,7 @@
 #   2. 可执行文件属主非 root (非系统程序)
 #   3. 运行时间 > RUNTIME_HOURS 阈值
 #   4. 当前未被暂停 (State != T)
-#   5. 父 PID 不归 localtasker 管理 (PPID=1 或 localtasker --find-by-pid 找不到)
+#   5. 父 PID 不归 local-tasker 管理 (PPID=1 或 local-tasker --find-by-pid 找不到)
 #   6. 尚未被记录到日志中 (去重)
 #
 # 用法: lt-guardian.sh [CONF_FILE]
@@ -23,7 +23,7 @@ CONF="${1:-$SCRIPT_DIR/lt-guardian.conf}"
 # ============================================================
 RUNTIME_HOURS=100
 LOG_DIR=/var/log/lt-guardian
-LT_BIN="localtasker"
+LT_BIN="local-tasker"
 declare -a MONITOR_USERS=()
 
 # ============================================================
@@ -228,38 +228,38 @@ is_paused() {
 }
 
 # ============================================================
-# 检查 PID 是否被 localtasker 管理
-# 使用 localtasker --find-by-pid <pid> 检查
-# 返回 0 表示被 localtasker 管理，返回 1 表示未被管理
+# 检查 PID 是否被 local-tasker 管理
+# 使用 local-tasker --find-by-pid <pid> 检查
+# 返回 0 表示被 local-tasker 管理，返回 1 表示未被管理
 # ============================================================
 is_lt_managed() {
     local pid=$1
     local lt_cmd="${LT_BIN}"
 
     if ! command -v "$lt_cmd" &>/dev/null; then
-        # localtasker 不可用，保守处理：认为不受管理
+        # local-tasker 不可用，保守处理：认为不受管理
         return 1
     fi
 
     local result
     result=$("$lt_cmd" --find-by-pid "$pid" 2>/dev/null) || true
     if [[ "$result" =~ ^[0-9]+$ ]] && [[ "$result" -gt 0 ]]; then
-        return 0  # 找到 → 被 localtasker 管理
+        return 0  # 找到 → 被 local-tasker 管理
     fi
     return 1  # 未找到 → 不受管理
 }
 
 # ============================================================
-# 检查父 PID 是否归 localtasker 管理
-# 条件: PPID != 1 且 localtasker --find-by-pid <PPID> 能找到
-# 返回 0 表示父进程归 localtasker 管理
+# 检查父 PID 是否归 local-tasker 管理
+# 条件: PPID != 1 且 local-tasker --find-by-pid <PPID> 能找到
+# 返回 0 表示父进程归 local-tasker 管理
 # ============================================================
 ppid_is_lt_managed() {
     local pid=$1
     local ppid
     ppid=$(get_ppid "$pid") || return 1
 
-    # PPID = 1 (init) → 肯定不受 localtasker 管理
+    # PPID = 1 (init) → 肯定不受 local-tasker 管理
     if [[ "$ppid" == "1" ]]; then
         return 1
     fi
@@ -269,7 +269,7 @@ ppid_is_lt_managed() {
         return 1
     fi
 
-    # localtasker --find-by-pid <PPID> 检查
+    # local-tasker --find-by-pid <PPID> 检查
     if is_lt_managed "$ppid"; then
         return 0
     fi
@@ -445,9 +445,9 @@ scan_user() {
             continue
         fi
 
-        # 检查父 PID 是否归 localtasker 管理
+        # 检查父 PID 是否归 local-tasker 管理
         if ppid_is_lt_managed "$pid"; then
-            echo "  SKIP PID=$pid: PPID is managed by localtasker"
+            echo "  SKIP PID=$pid: PPID is managed by local-tasker"
             continue
         fi
 

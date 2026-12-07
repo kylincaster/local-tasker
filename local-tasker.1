@@ -1,8 +1,8 @@
-.TH LOCALTASKER 1 "2026" "LocalTasker" "User Commands"
+.TH LOCAL-TASKER 1 "2026" "LocalTasker" "User Commands"
 .SH NAME
-localtasker \- LocalTasker, a multi-user queue system for the unix user
+local-tasker \- LocalTasker, a multi-user queue system for the unix user
 .SH SYNOPSIS
-.B localtasker
+.B local-tasker
 [\fIactions\fR] [\fIoptions\fR] [\fIcommand\fR ...]
 .SH DESCRIPTION
 LocalTasker is a multi-user task queue system. A root-privileged
@@ -17,7 +17,7 @@ List jobs for the current user (default action).
 List jobs for all users.
 .TP
 \fB\-K\fR
-Kill the localtasker server (root only).
+Kill the local-tasker server (root only).
 .TP
 \fB\-C\fR
 Clear finished jobs for the current user.
@@ -96,10 +96,10 @@ Count running jobs.
 Show last enqueued job ID.
 .TP
 \fB\-\-daemon\fR
-Start the localtasker server as a daemon (root only).
+Start the local-tasker server as a daemon (root only).
 .TP
 \fB\-\-check\-daemon\fR
-Check if the localtasker server is running.
+Check if the local-tasker server is running.
 .TP
 \fB\-\-start\-service\fR
 Start the server on demand if it is not running (root only). This is the
@@ -107,7 +107,7 @@ supported way to bring the server up from a normal client call.
 .TP
 \fB\-\-only\-daemon\fR
 Start the server as the sole daemon, killing older root instances of
-\fBlocaltaskerhub\fR that have been up for more than 5 seconds (root only).
+\fBlocal-taskerhub\fR that have been up for more than 5 seconds (root only).
 .TP
 \fB\-\-no\-bind\fR
 Disable CPU binding for this job (and for the server, when passed with
@@ -132,10 +132,10 @@ Suspend all jobs for the given user.
 Resume all jobs for the given user.
 .TP
 \fB\-\-lock\-lt\fR
-Lock the localtasker server.
+Lock the local-tasker server.
 .TP
 \fB\-\-unlock\-lt\fR
-Unlock the localtasker server.
+Unlock the local-tasker server.
 .TP
 \fB\-\-wtime\fR <\fIdur\fR>
 Set wall-time limit for this job (e.g. 30s, 3.4m, 1.5H, 2d).
@@ -233,7 +233,7 @@ Server settings are read from \fBconfig.ini\fP, not from the environment (see
 Path to the Unix socket (default: $TMPDIR/socket\-lt.root).
 .TP
 \fBLT_SERVER_BIN\fR
-Path to the \fBlocaltaskerhub\fR binary the client launches on demand. When
+Path to the \fBlocal-taskerhub\fR binary the client launches on demand. When
 unset, the client looks next to its own executable and then in \fBPATH\fR.
 .TP
 \fBLT_SERVICE_NAME\fR
@@ -254,7 +254,7 @@ Command to gather environment info for jobs.
 Directory for temporary output files.
 .SH CONFIGURATION
 The server reads \fBconfig.ini\fP at startup, from the directory holding
-\fBlocaltaskerhub\fR, or from the path given with \fB\-\-config PATH\fR.
+\fBlocal-taskerhub\fR, or from the path given with \fB\-\-config PATH\fR.
 Environment variables are not consulted for these settings.
 .PP
 .RS 4
@@ -264,7 +264,7 @@ LT_SLOTS = 16
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
 LT_LOGFILE_PATH = ./logs
-LT_SQLITE_PATH = ./localtasker.db
+LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
 
@@ -306,14 +306,14 @@ slots = 4
 A user value never exceeds the corresponding \fB[global]\fR cap. Omitted keys
 are inherited from \fB[user:root]\fR, and users with no section inherit all of
 it. The configuration can be refreshed at runtime with
-\fBlocaltasker \-X\fP (root only); refresh only allows adding users, not
+\fBlocal-tasker \-X\fP (root only); refresh only allows adding users, not
 removing or shrinking them.
 .SH FILES
 .TP
 \fB/tmp/socket\-lt.root\fR
 Default Unix domain socket.
 .TP
-\fBlocaltasker.db\fR
+\fBlocal-tasker.db\fR
 SQLite3 database (WAL mode).
 .TP
 \fBconfig.ini\fR
@@ -323,7 +323,7 @@ directory holding the server binary, or from \fB\-\-config PATH\fR.
 \fBlog.txt\fR
 Job log file.
 .SH SEE ALSO
-.BR localtasker (1),
+.BR local-tasker (1),
 .BR getpwnam (3)
 .SH AUTHOR
 Kylin JIANG, Duc Nguyen, Lluis Batlle i Rossell

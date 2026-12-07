@@ -1,11 +1,11 @@
 #!/bin/bash
-# localtasker manual regression test script
+# local-tasker manual regression test script
 # Run with:  sudo ./manual_test.sh
-# Requires a running localtasker server (auto-started if root).
+# Requires a running local-tasker server (auto-started if root).
 # All tests use short sleep commands so the suite completes quickly.
 
 set -e
-LT=./localtasker
+LT=./local-tasker
 PASS=0
 FAIL=0
 
@@ -21,7 +21,7 @@ check() {
     fi
 }
 
-echo "=== localtasker manual test suite ==="
+echo "=== local-tasker manual test suite ==="
 echo "Server:  $LT"
 echo
 

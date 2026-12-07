@@ -3,7 +3,7 @@
 # Every documented rule, including the failure paths.
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-H=$REPO/localtaskerhub-debug
+H=$REPO/local-taskerhub-debug
 W=$(mktemp -d /tmp/opencode/lt-cfg-XXXXXX)
 PASS=0; FAIL=0
 ok(){ PASS=$((PASS+1)); printf '  ok    %s\n' "$1"; }

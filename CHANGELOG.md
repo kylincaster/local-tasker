@@ -40,7 +40,7 @@ scan the host -> CPU topology, cgroups v1/v2, toolchain, config.ini
 
 - **`make DEBUG=0` built a debug binary.** `ifdef DEBUG` only tests for a
   non-empty value, so `DEBUG=0` enabled the debug channel and overwrote
-  `localtasker-debug`/`localtaskerhub-debug`.
+  `local-tasker-debug`/`local-taskerhub-debug`.
 - **`make CGROUP_V2=0` compiled the v2 backend.** Same cause; on a cgroups v1
   host the resulting server refused to start.
 - **`LT_CPU_BIND=1` did not compile with `gen_topology_reviewed.py`.** The
@@ -84,7 +84,7 @@ LT_SLOTS = 16
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
 LT_LOGFILE_PATH = ./logs
-LT_SQLITE_PATH = ./localtasker.db
+LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
 
@@ -93,7 +93,7 @@ slots = 10
 max_wall_time = 604800
 ```
 
-- **Action required on upgrade:** create `config.ini` next to `localtaskerhub`
+- **Action required on upgrade:** create `config.ini` next to `local-taskerhub`
   (an example ships with the source). The server refuses to start without it —
   it will not fall back to defaults.
 - `[global]` and `[user:root]` are mandatory and every global key must be

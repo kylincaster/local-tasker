@@ -1,6 +1,6 @@
 #!/bin/bash
 # debug channel smoke test — runs entirely as a non-root user against the
-# DEBUG build (localtasker-debug / localtaskerhub-debug).
+# DEBUG build (local-tasker-debug / local-taskerhub-debug).
 #
 #   ./tools/debug-selftest.sh              # build if needed, start, test, stop
 #   KEEP=1 ./tools/debug-selftest.sh       # leave the server running
@@ -13,8 +13,8 @@ set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 cd "$REPO" || exit 1
 
-C=$REPO/localtasker-debug
-H=$REPO/localtaskerhub-debug
+C=$REPO/local-tasker-debug
+H=$REPO/local-taskerhub-debug
 RUNDIR=/tmp/localtasker-debug
 WORK=$(mktemp -d /tmp/opencode/lt-debug-test.XXXXXX)
 PASS=0
@@ -26,7 +26,7 @@ bad()  { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; }
 skip() { SKIP=$((SKIP+1)); printf '  skip  %s\n' "$1"; }
 hdr()  { printf '\n%s\n' "$1"; }
 
-server_pid() { pgrep -f 'localtaskerhub-debug --daemon' | head -1; }
+server_pid() { pgrep -f 'local-taskerhub-debug --daemon' | head -1; }
 stop_server() {
   local p; p=$(server_pid)
   [ -n "$p" ] && kill "$p" 2>/dev/null
@@ -63,7 +63,7 @@ LT_SLOTS = 32
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
 LT_LOGFILE_PATH = ./logs
-LT_SQLITE_PATH = ./localtasker.db
+LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
 
@@ -76,7 +76,7 @@ sleep 2
 [ -n "$(server_pid)" ] && ok "server started without root" || { bad "server did not start"; tail -5 "$WORK/server.log"; exit 1; }
 [ -S /tmp/socket-lt.debug ] && ok "own socket /tmp/socket-lt.debug" || bad "socket missing"
 [ -S /tmp/socket-lt.root ] && skip "production socket-lt.root also present (untouched)" || true
-[ -f "$RUNDIR/localtasker.db" ] && ok "own DB under $RUNDIR" || bad "DB not created"
+[ -f "$RUNDIR/local-tasker.db" ] && ok "own DB under $RUNDIR" || bad "DB not created"
 [ -f "$RUNDIR/config.ini" ] && ok "config.ini drives the server" || bad "config.ini missing"
 
 cd "$WORK" || exit 1
@@ -156,7 +156,7 @@ echo "$out" | grep -qi 'root' && ok "--add-wtime refused (root only)" || bad "--
 # ---------------------------------------------------------------- integrity
 hdr "integrity"
 sleep 1
-python3 - "$RUNDIR/localtasker.db" <<'PY'
+python3 - "$RUNDIR/local-tasker.db" <<'PY'
 import sqlite3, sys
 c = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
 n = c.execute("select count(*) from Jobs").fetchone()[0]
@@ -172,7 +172,7 @@ echo "  pass=$PASS  fail=$FAIL  skip=$SKIP"
 cd /
 rm -rf "$WORK"
 if [ "${KEEP:-0}" = "1" ]; then
-  echo "  server left running (KEEP=1); stop with: pkill -f localtaskerhub-debug"
+  echo "  server left running (KEEP=1); stop with: pkill -f local-taskerhub-debug"
 else
   stop_server
   echo "  server stopped"

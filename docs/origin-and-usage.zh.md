@@ -28,20 +28,20 @@ Task Spooler 的模型刻意做得很小：`ts cmd` 把命令追加到一个按�
 ## 2. 为什么要改名
 
 改名不是换个皮肤，它跟着一次架构调整走：原来单一的 `ts` 二进制被拆成
-**两个独立链接的二进制**——`localtasker`（客户端命令行）和 `localtaskerhub`
+**两个独立链接的二进制**——`local-tasker`（客户端命令行）和 `local-taskerhub`
 （服务端守护进程）。一个用单一二进制命名的项目（`ts`/`tsd`）已经描述不了这
 个程序了，所以那次提交把整个对外命名面一致地改掉：
 
 | 旧（Task Spooler / PLUS） | 新（LocalTasker） |
 |---|---|
-| `ts` / `tsd` 二进制 | `localtasker` / `localtaskerhub` |
+| `ts` / `tsd` 二进制 | `local-tasker` / `local-taskerhub` |
 | `TS_*` 环境变量 | `LT_*`（服务端设置后来挪进了 `config.ini`） |
 | `TASK_SPOOLER_*` cgroup 前缀 | `LOCALTASKER_*` |
 | `socket-ts` | `socket-lt` |
 | `ts_out.*` 输出文件 | `lt_out.*` |
 | `--lock-ts` / `--unlock-ts` | `--lock-lt` / `--unlock-lt` |
-| `ts.1` 手册页 | `localtasker.1` |
-| `task-spooler.service` systemd 单元 | `localtasker.service` |
+| `ts.1` 手册页 | `local-tasker.1` |
+| `task-spooler.service` systemd 单元 | `local-tasker.service` |
 | `ts-guardian.*` 工具 | `lt-guardian.*` |
 
 抛开改动清单本身，改名站得住脚的理由有三条：
@@ -62,16 +62,16 @@ Task Spooler 的模型刻意做得很小：`ts cmd` 把命令追加到一个按�
 从“每个用户一条队列”变成“每台机器一个调度器”：
 
 ```
-localtasker (client)  ──Unix socket──▶  localtaskerhub (server daemon, root)
+local-tasker (client)  ──Unix socket──▶  local-taskerhub (server daemon, root)
    │                                        │
    fork() + exec(cmd)                       manages queue, slots, users
    │                                        persists to SQLite3 (WAL)
    waitpid() → reports result               never runs user commands
 ```
 
-- `localtasker` 是客户端 CLI。它 fork 并 exec 真正的任务，任务因此跑在用户
+- `local-tasker` 是客户端 CLI。它 fork 并 exec 真正的任务，任务因此跑在用户
   自己的环境、ulimit 和工作目录里——它**不是**调度器。
-- `localtaskerhub` 是服务端守护进程。它以 **root** 运行，通过 Unix socket
+- `local-taskerhub` 是服务端守护进程。它以 **root** 运行，通过 Unix socket
   （默认 `/tmp/socket-lt.root`）上的 `SO_PEERCRED` 认证对端，跑一个单线程的
   `select()` 循环。它从不执行用户命令——只负责排队、调度、记账。
 
@@ -108,16 +108,16 @@ make LT_CPU_BIND=1      # NUMA 感知 CPU 绑定
 
 两条不变量值得记住：`make.py` 从不改写 Makefile（它只生成被 gitignore 的
 `build-config.mk`，Makefile 把它 include 进来取默认值，命令行变量永远优先）；
-每个变体都链接到同名的 `./localtasker` 和 `./localtaskerhub`——所以编译完
+每个变体都链接到同名的 `./local-tasker` 和 `./local-taskerhub`——所以编译完
 要确认自己产出的是什么：
 
 ```bash
-./localtasker -V
+./local-tasker -V
 # LocalTasker ... - Build: cgroups v1, cpu-bind off, release
 ```
 
 作者机器上部署的构建是 **cgroups v1、不绑 CPU**。`make DEBUG=1` 是一条独立
-的免 root 测试通道：产出 `localtasker-debug` / `localtaskerhub-debug`，有
+的免 root 测试通道：产出 `local-tasker-debug` / `local-taskerhub-debug`，有
 自己的 socket（`/tmp/socket-lt.debug`）、自己的数据库（在
 `/tmp/localtasker-debug/` 下），cgroups 全部编译为空操作——为了让自动化
 测试不碰 root。它**不是**发布版本，不要拿去部署。
@@ -125,7 +125,7 @@ make LT_CPU_BIND=1      # NUMA 感知 CPU 绑定
 ## 5. 配置
 
 所有**服务端**设置都在 `config.ini` 里，hub 启动时读取——默认取
-`localtaskerhub` 二进制所在目录下的那份，或者用 `--config PATH` 指定。服务端
+`local-taskerhub` 二进制所在目录下的那份，或者用 `--config PATH` 指定。服务端
 设置**不再**读环境变量——一个文件，一种行为。
 
 ```ini
@@ -134,7 +134,7 @@ LT_SLOTS = 16              # 全局并发 slot 数
 LT_MAX_WALL_TIME = 604800  # 单个任务的墙钟时间上限，秒（604800 = 7 天）
 LT_FIRST_JOBID = 1000      # 全新数据库上的第一个任务 ID
 LT_LOGFILE_PATH = ./logs   # 任务日志：目录，或文件（其父目录作为日志目录）
-LT_SQLITE_PATH = ./localtasker.db   # 存队列和已完成任务的 SQLite 数据库
+LT_SQLITE_PATH = ./local-tasker.db   # 存队列和已完成任务的 SQLite 数据库
 LT_MAXFINISHED = 1000      # 已完成列表保留多少条
 LT_MAXCONN = 128           # 最大并发客户端连接数
 
@@ -156,14 +156,14 @@ slots = 8                  # max_wall_time 继承 [user:root]
 
 `config.ini` 被 gitignore，因为它写着真实的系统用户名；仓库里带的是模板
 `config.ini.example`——真实配置用 `./make.py` 生成，或直接复制模板。改完
-用户小节后，用 `localtasker -X` 在运行时重载（仅 root；重载只允许新增用户）。
+用户小节后，用 `local-tasker -X` 在运行时重载（仅 root；重载只允许新增用户）。
 
 还认的环境变量只剩客户端和崩溃处理在用：
 
 | 变量 | 用途 |
 |---|---|
 | `LT_SOCKET` | Unix socket 路径（默认 `$TMPDIR/socket-lt.root`） |
-| `LT_SERVER_BIN` | 自动拉起 hub 时用的 `localtaskerhub` 路径 |
+| `LT_SERVER_BIN` | 自动拉起 hub 时用的 `local-taskerhub` 路径 |
 | `LT_SERVICE_NAME` | 任务列表头部显示的服务名 |
 | `LT_SAVELIST` | 任务列表的崩溃恢复文件 |
 | `LT_ONFINISH` | 默认的 on-finish 命令 |
@@ -175,37 +175,37 @@ slots = 8                  # max_wall_time 继承 [user:root]
 ### 启动和停止服务端
 
 ```bash
-sudo ./localtasker --start-service   # 自动拉起 hub 并等 socket 就绪
-sudo ./localtaskerhub --daemon       # 或者直接启动 hub
-sudo ./localtasker -K                # 停止服务端
+sudo ./local-tasker --start-service   # 自动拉起 hub 并等 socket 就绪
+sudo ./local-taskerhub --daemon       # 或者直接启动 hub
+sudo ./local-tasker -K                # 停止服务端
 ```
 
 ### 选项速查表
 
 | 要做的事 | 命令 |
 |---|---|
-| 提交任务 | `localtasker sleep 30`、`localtasker make -j8` |
-| 看我的任务 | `localtasker -l` |
-| 看所有用户的任务 | `localtasker -A` |
-| 信息 / 状态 / pid / 输出路径 | `localtasker -i [id]`、`-s [id]`、`-p [id]`、`-o [id]` |
-| 看输出最后 10 行 | `localtasker -t [id]` |
-| 看完整输出 | `localtasker -c [id]` |
-| 删除 / 杀掉任务 | `localtasker -r [id]`、`-k [id]`（SIGTERM） |
-| 等任务结束 | `localtasker -w [id]` |
-| 清掉已完成列表 | `localtasker -C` |
-| 申请 slot | `localtasker -N 8 make -j8` |
-| 查看/设置全局 slot 上限 | `localtasker -S`、`localtasker -S 20`（root） |
-| 打标签 | `localtasker -L train sleep 30`；读回用 `-a [id]` |
-| 依赖别的任务 | `localtasker -D 1001 tar czf out.tgz out/` |
-| 墙钟时间限制 | `localtasker --wtime 30s cmd`（也支持 `3.4m`、`1.5H`、`2d`） |
-| 加/减墙钟时间 | `localtasker --add-wtime 1h -J 1000`（root，可传负值） |
+| 提交任务 | `local-tasker sleep 30`、`local-tasker make -j8` |
+| 看我的任务 | `local-tasker -l` |
+| 看所有用户的任务 | `local-tasker -A` |
+| 信息 / 状态 / pid / 输出路径 | `local-tasker -i [id]`、`-s [id]`、`-p [id]`、`-o [id]` |
+| 看输出最后 10 行 | `local-tasker -t [id]` |
+| 看完整输出 | `local-tasker -c [id]` |
+| 删除 / 杀掉任务 | `local-tasker -r [id]`、`-k [id]`（SIGTERM） |
+| 等任务结束 | `local-tasker -w [id]` |
+| 清掉已完成列表 | `local-tasker -C` |
+| 申请 slot | `local-tasker -N 8 make -j8` |
+| 查看/设置全局 slot 上限 | `local-tasker -S`、`local-tasker -S 20`（root） |
+| 打标签 | `local-tasker -L train sleep 30`；读回用 `-a [id]` |
+| 依赖别的任务 | `local-tasker -D 1001 tar czf out.tgz out/` |
+| 墙钟时间限制 | `local-tasker --wtime 30s cmd`（也支持 `3.4m`、`1.5H`、`2d`） |
+| 加/减墙钟时间 | `local-tasker --add-wtime 1h -J 1000`（root，可传负值） |
 | 暂停 / 恢复 / 重新排队 | `--pause [id]`、`--cont [id]`、`--requeue [id]` |
-| 定时启动 | `localtasker --at +5m cmd`（也支持 `14:00`、`2025-06-01T14:00`） |
-| 结束回调 | `localtasker --on-finish 'echo {jobid} {exitcode}' cmd` |
-| 导出任务列表 | `localtasker -M json`、`-M tab`、`-M default` |
-| 重载用户配置 | `localtasker -X`（root） |
-| 挂起 / 恢复某个用户 | `localtasker --suspend bob`、`--resume bob`（root） |
-| 按 PID 找任务 | `localtasker --find-by-pid 12345` |
+| 定时启动 | `local-tasker --at +5m cmd`（也支持 `14:00`、`2025-06-01T14:00`） |
+| 结束回调 | `local-tasker --on-finish 'echo {jobid} {exitcode}' cmd` |
+| 导出任务列表 | `local-tasker -M json`、`-M tab`、`-M default` |
+| 重载用户配置 | `local-tasker -X`（root） |
+| 挂起 / 恢复某个用户 | `local-tasker --suspend bob`、`--resume bob`（root） |
+| 按 PID 找任务 | `local-tasker --find-by-pid 12345` |
 
 几个值得知道的细节：提交成功会回一句 `New JobID: N`；带标签的任务输出文件
 直接用标签命名（`train-resnet.1000`），没标签的用 `lt_out.<jobid>`；加 `-e`
@@ -220,36 +220,36 @@ sudo ./localtasker -K                # 停止服务端
 
 ```console
 # alice 排一个训练任务：8 个 slot、最多 4 小时、带标签
-alice@ws:~$ localtasker -N 8 --wtime 4h -L train-resnet python train.py --epochs 40
+alice@ws:~$ local-tasker -N 8 --wtime 4h -L train-resnet python train.py --epochs 40
 New JobID: 1000
 
 # bob 排一个小编译
-bob@ws:~$ localtasker make -j4
+bob@ws:~$ local-tasker make -j4
 New JobID: 1001
 
 # 全机视角（-A 列出所有用户的任务；-l 只看自己）
-alice@ws:~$ localtasker -A
+alice@ws:~$ local-tasker -A
 [intel_laptop]
 ID   State     Proc.  User    Label         Time    Command              Log [run=9/16 56.25%]
 1000 running   8      alice   train-...   15.00s   python train.py ...  | /home/alice/train-resnet.1000
 1001 running   1      bob     (..)          2.00s   make -j4             | /home/bob/lt_out.1001
 
 # 看训练日志的尾部
-alice@ws:~$ localtasker -t 1000
+alice@ws:~$ local-tasker -t 1000
 epoch 39/40 loss=0.60
 epoch 40/40 loss=0.59
 
 # bob 想让打包在自己的 make 结束后才跑
-bob@ws:~$ localtasker -D 1001 tar czf out.tgz out/
+bob@ws:~$ local-tasker -D 1001 tar czf out.tgz out/
 New JobID: 1002
 
 # alice 等训练跑完，命令结束后返回
-alice@ws:~$ localtasker -w 1000
+alice@ws:~$ local-tasker -w 1000
 
 # root 管机器
-root@ws:~# localtasker --suspend bob    # 暂停 bob 的任务并锁他的账户
-root@ws:~# localtasker --resume bob
-root@ws:~# localtasker -X               # 改完 config.ini 后重载用户配置
+root@ws:~# local-tasker --suspend bob    # 暂停 bob 的任务并锁他的账户
+root@ws:~# local-tasker --resume bob
+root@ws:~# local-tasker -X               # 改完 config.ini 后重载用户配置
 ```
 
 列表头部 `[run=9/16 56.25%]` 是实时的全局 slot 占用（8 + 1，共 16）。任务
@@ -263,14 +263,14 @@ Task Spooler 可以装在同一台机器上同时运行：
 
 | 命名空间 | 上游 Task Spooler | LocalTasker |
 |---|---|---|
-| 二进制 | `ts`、`tsd` | `localtasker`、`localtaskerhub` |
+| 二进制 | `ts`、`tsd` | `local-tasker`、`local-taskerhub` |
 | 环境变量 | `TS_*` | `LT_*`（服务端设置在 `config.ini`） |
 | socket | `socket-ts` | `socket-lt`（`/tmp/socket-lt.root`） |
 | 输出文件 | `ts_out.*` | `lt_out.*` |
-| 数据库 | `task-spooler.db` | `localtasker.db` |
+| 数据库 | `task-spooler.db` | `local-tasker.db` |
 | cgroup 目录 | `TASK_SPOOLER_*` | `LOCALTASKER_*` |
-| 手册页 | `ts(1)` | `localtasker(1)` |
-| systemd 单元 | `task-spooler.service` | `localtasker.service` |
+| 手册页 | `ts(1)` | `local-tasker(1)` |
+| systemd 单元 | `task-spooler.service` | `local-tasker.service` |
 
 从“Task Spooler PLUS 2.x”迁移？README 有一份专门的清单：环境变量对照、
 数据库改名（含 `migrate_db.py` 处理 `uid` 列）、socket 路径、残留的

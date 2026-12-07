@@ -2,10 +2,10 @@
 """Clear or selectively delete rows from the Finished table.
 
 Usage:
-    python3 tools/clear_finished.py localtasker.db              # delete all
-    python3 tools/clear_finished.py localtasker.db 1002         # delete jobid 1002
-    python3 tools/clear_finished.py localtasker.db 1000-1005    # delete range
-    python3 tools/clear_finished.py localtasker.db --drop       # DROP + recreate
+    python3 tools/clear_finished.py local-tasker.db              # delete all
+    python3 tools/clear_finished.py local-tasker.db 1002         # delete jobid 1002
+    python3 tools/clear_finished.py local-tasker.db 1000-1005    # delete range
+    python3 tools/clear_finished.py local-tasker.db --drop       # DROP + recreate
 """
 
 import sys
@@ -86,11 +86,11 @@ def clear_finished(db_path, lo=None, hi=None, drop=False):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print(f"Usage:  python3 {sys.argv[0]} localtasker.db [jobid|-range|--drop]")
-        print(f"        python3 {sys.argv[0]} localtasker.db           # delete all")
-        print(f"        python3 {sys.argv[0]} localtasker.db 1002      # delete one")
-        print(f"        python3 {sys.argv[0]} localtasker.db 1000-1005 # delete range")
-        print(f"        python3 {sys.argv[0]} localtasker.db --drop    # DROP + recreate")
+        print(f"Usage:  python3 {sys.argv[0]} local-tasker.db [jobid|-range|--drop]")
+        print(f"        python3 {sys.argv[0]} local-tasker.db           # delete all")
+        print(f"        python3 {sys.argv[0]} local-tasker.db 1002      # delete one")
+        print(f"        python3 {sys.argv[0]} local-tasker.db 1000-1005 # delete range")
+        print(f"        python3 {sys.argv[0]} local-tasker.db --drop    # DROP + recreate")
         sys.exit(1)
 
     db_path = sys.argv[1]

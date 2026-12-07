@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Migrate uid column in localtasker SQLite database.
+"""Migrate uid column in local-tasker SQLite database.
 
 The old format stored a user-list index (0=root, 1=first user, ...).
 The new format stores the Linux UID directly.
 
 Fill in the MAPPING dict below, then run:
-    python3 tools/migrate_uid.py localtasker.db
+    python3 tools/migrate_uid.py local-tasker.db
 """
 
 import sys
@@ -61,7 +61,7 @@ def migrate(db_path, mapping):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print(f"Usage:  python3 {sys.argv[0]} localtasker.db")
+        print(f"Usage:  python3 {sys.argv[0]} local-tasker.db")
         sys.exit(1)
     print(f"Database: {sys.argv[1]}")
     print(f"Mapping:  {MAPPING}\n")

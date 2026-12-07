@@ -8,7 +8,7 @@
 # at startup, before any job is scheduled and before user limits are applied.
 # Environment variables are deliberately NOT consulted.
 #
-# Use another file with:  localtaskerhub --config /path/to/config.ini
+# Use another file with:  local-taskerhub --config /path/to/config.ini
 #
 # Relative paths (LT_LOGFILE_PATH, LT_SQLITE_PATH) are resolved against the
 # directory holding this file, not the server's working directory.
@@ -27,7 +27,7 @@ LT_FIRST_JOBID = 1000
 LT_LOGFILE_PATH = ./logs
 
 # SQLite database holding the active queue and finished jobs.
-LT_SQLITE_PATH = ./localtasker.db
+LT_SQLITE_PATH = ./local-tasker.db
 
 # How many finished jobs to keep in the list.
 LT_MAXFINISHED = 1000

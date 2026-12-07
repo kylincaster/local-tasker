@@ -101,7 +101,7 @@ void cgroups_v2_init(void) {
               "This binary was built with CGROUP_V2=1 (cgroups " LT_MAKE_STR(LT_CG_VARIANT) "), "
               "but this host does not provide the unified v2 hierarchy.\n"
               "For a cgroups v1 host rebuild with a plain `make` "
-              "(no CGROUP_V2). Check with `localtasker -V`.",
+              "(no CGROUP_V2). Check with `local-tasker -V`.",
               CGROUP_CONTROLLERS);
     }
 
@@ -1219,8 +1219,8 @@ static void cgroup_remove_orphan(const char *scan_dir, const char *group)
  *   1. 扫描 cgroups 下的 LOCALTASKER_<jobid>_<pid> 目录
  *   2. 对每个目录：
  *      a. pid 不存活 → 清理残留 cgroup
- *      b. pid 存活但 localtasker 无此 job → 孤儿，删 cgroup，让系统自由调度
- *      c. pid 存活且 localtasker 有此 job → 恢复 alloc
+ *      b. pid 存活但 local-tasker 无此 job → 孤儿，删 cgroup，让系统自由调度
+ *      c. pid 存活且 local-tasker 有此 job → 恢复 alloc
  *   3. 遍历 active_jobs，对有 alloc 的 job 统一写 cpuset.cpus（确保一致）
  */
 void cgroups_restore_all_cpu_bind(void)
@@ -1252,7 +1252,7 @@ void cgroups_restore_all_cpu_bind(void)
         /* 检查 pid 是否存活 */
         int pid_alive = (kill(pid, 0) == 0 || errno == EPERM);
 
-        /* 查找 localtasker 中是否有该 job */
+        /* 查找 local-tasker 中是否有该 job */
         struct Job *p = findjob(jobid);
 
         if (!pid_alive) {
@@ -1262,13 +1262,13 @@ void cgroups_restore_all_cpu_bind(void)
             cgroup_remove_orphan(scan_dir, ent->d_name);
 
         } else if (!p) {
-            /* pid 存活但 localtasker 不管理此 job → 孤儿，删 cgroup 让系统接管 */
-            printf("[RESTORE] orphan cgroup %s (no localtasker job %d), releasing PID %d\n",
+            /* pid 存活但 local-tasker 不管理此 job → 孤儿，删 cgroup 让系统接管 */
+            printf("[RESTORE] orphan cgroup %s (no local-tasker job %d), releasing PID %d\n",
                    ent->d_name, jobid, pid);
             cgroup_remove_orphan(scan_dir, ent->d_name);
 
         } else if (p->state == RUNNING || p->state == PAUSE) {
-            /* localtasker 管理的活跃 job → 恢复 alloc */
+            /* local-tasker 管理的活跃 job → 恢复 alloc */
             char path[512];
             const char *content;
 

@@ -175,21 +175,21 @@ void s_lock_server(int s, struct User *u) {
     s_update_slots_usage();
     user_locker = USER(0);
     locker_time = get_monotonic_sec();
-    snprintf(buff, 255, "lock the localtasker server by Root\n");
+    snprintf(buff, 255, "lock the local-tasker server by Root\n");
   } else {
     if (user_locker == NULL) {
       user_locker = u;
       locker_time = get_monotonic_sec();
-      snprintf(buff, 255, "lock the localtasker server by [%d] `%s`\n",
+      snprintf(buff, 255, "lock the local-tasker server by [%d] `%s`\n",
                user_locker->uid, u->name);
     } else {
       if (user_locker == u) {
         snprintf(buff, 255,
-                 "The localtasker server has already been locked by [%d] `%s`\n",
+                 "The local-tasker server has already been locked by [%d] `%s`\n",
                  user_locker->uid, user_locker->name);
       } else {
         snprintf(buff, 255,
-                 "Error: the localtasker server has already been locked by other user [%d] `%s`\n",
+                 "Error: the local-tasker server has already been locked by other user [%d] `%s`\n",
                  user_locker->uid, user_locker->name);
       }
     }
@@ -199,19 +199,19 @@ void s_lock_server(int s, struct User *u) {
 
 void s_unlock_server(int s, struct User *u) {
   if (user_locker == NULL) {
-    snprintf(buff, 255, "The localtasker server has already been unlocked\n");
+    snprintf(buff, 255, "The local-tasker server has already been unlocked\n");
   } else {
     if (u->uid == 0) {
       user_locker = NULL;
-      snprintf(buff, 255, "Unlock the localtasker server by Root\n");
+      snprintf(buff, 255, "Unlock the local-tasker server by Root\n");
     } else {
       if (user_locker == u) {
         user_locker = NULL;
-        snprintf(buff, 255, "Unlock the localtasker server by [%d] `%s`\n",
+        snprintf(buff, 255, "Unlock the local-tasker server by [%d] `%s`\n",
                  u->uid, u->name);
       } else {
         snprintf(buff, 255,
-                 "Error: the localtasker server locked by other user cannot be unlocked by [%d] `%s`\n",
+                 "Error: the local-tasker server locked by other user cannot be unlocked by [%d] `%s`\n",
                  u->uid, u->name);
       }
     }

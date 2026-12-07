@@ -11,7 +11,7 @@
 
 /* Build variant, injected by the Makefile (-DLT_CG_VARIANT / -DLT_BIND_VARIANT).
  * The binaries are not per-variant: `make CGROUP_V2=1` overwrites the same
- * ./localtaskerhub a plain `make` produced, and `make clean` cannot prevent
+ * ./local-taskerhub a plain `make` produced, and `make clean` cannot prevent
  * that. Reporting the variant here is what makes a wrong-variant build
  * visible instead of silently failing at server start. */
 #ifndef LT_CG_VARIANT

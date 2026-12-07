@@ -31,20 +31,20 @@ copyright line were carried over unchanged (section 8).
 
 The rename is not cosmetic — it follows an architectural change. The single
 `ts` binary was split into **two independently linked binaries**:
-`localtasker` (the client CLI) and `localtaskerhub` (the server daemon). A
+`local-tasker` (the client CLI) and `local-taskerhub` (the server daemon). A
 project named after one binary (`ts`/`tsd`) no longer described the program;
 the rebrand commit renamed the whole surface consistently:
 
 | Old (Task Spooler / PLUS) | New (LocalTasker) |
 |---|---|
-| `ts` / `tsd` binaries | `localtasker` / `localtaskerhub` |
+| `ts` / `tsd` binaries | `local-tasker` / `local-taskerhub` |
 | `TS_*` environment variables | `LT_*` (server settings later moved to `config.ini`) |
 | `TASK_SPOOLER_*` cgroup prefix | `LOCALTASKER_*` |
 | `socket-ts` | `socket-lt` |
 | `ts_out.*` output files | `lt_out.*` |
 | `--lock-ts` / `--unlock-ts` | `--lock-lt` / `--unlock-lt` |
-| `ts.1` man page | `localtasker.1` |
-| `task-spooler.service` systemd unit | `localtasker.service` |
+| `ts.1` man page | `local-tasker.1` |
+| `task-spooler.service` systemd unit | `local-tasker.service` |
 | `ts-guardian.*` tools | `lt-guardian.*` |
 
 Beyond the mechanics, three reasons made the rename the right call:
@@ -69,17 +69,17 @@ Net effect: the rename lets both tools coexist on one machine (section 7).
 From "one queue per user" to "one scheduler per machine":
 
 ```
-localtasker (client)  ──Unix socket──▶  localtaskerhub (server daemon, root)
+local-tasker (client)  ──Unix socket──▶  local-taskerhub (server daemon, root)
    │                                        │
    fork() + exec(cmd)                       manages queue, slots, users
    │                                        persists to SQLite3 (WAL)
    waitpid() → reports result               never runs user commands
 ```
 
-- `localtasker` is the client CLI. It forks and execs the actual job, which
+- `local-tasker` is the client CLI. It forks and execs the actual job, which
   therefore runs with the user's own environment, ulimits and working
   directory — it is **not** the scheduler.
-- `localtaskerhub` is the server daemon. It runs as **root**, authenticates
+- `local-taskerhub` is the server daemon. It runs as **root**, authenticates
   callers via `SO_PEERCRED` on the Unix socket (`/tmp/socket-lt.root` by
   default), and runs a single-threaded `select()` loop. It never executes
   user commands — it only queues, schedules, and records.
@@ -123,17 +123,17 @@ make LT_CPU_BIND=1      # NUMA-aware CPU binding
 Two invariants worth knowing: `make.py` never rewrites the Makefile (it
 only generates the gitignored `build-config.mk`, which the Makefile
 includes for defaults; command-line variables always win), and every
-variant links to the same `./localtasker` and `./localtaskerhub` filenames
+variant links to the same `./local-tasker` and `./local-taskerhub` filenames
 — so after building, check what you actually produced:
 
 ```bash
-./localtasker -V
+./local-tasker -V
 # LocalTasker ... - Build: cgroups v1, cpu-bind off, release
 ```
 
 The deployed build on the author's machine is **cgroups v1, no CPU
 binding**. `make DEBUG=1` is a separate, non-root test channel:
-`localtasker-debug` / `localtaskerhub-debug` with their own socket
+`local-tasker-debug` / `local-taskerhub-debug` with their own socket
 (`/tmp/socket-lt.debug`), their own database under `/tmp/localtasker-debug/`,
 and cgroups compiled out — for automated tests without root. It is **not**
 a release and must not be deployed.
@@ -141,7 +141,7 @@ a release and must not be deployed.
 ## 5. Configuring
 
 All **server** settings live in `config.ini`, read at startup from the
-directory that holds the `localtaskerhub` binary, or from `--config PATH`.
+directory that holds the `local-taskerhub` binary, or from `--config PATH`.
 Environment variables are **not** consulted for server settings any more —
 one file, one behaviour.
 
@@ -151,7 +151,7 @@ LT_SLOTS = 16              # system-wide concurrent slots
 LT_MAX_WALL_TIME = 604800  # wall-time cap per job, seconds (604800 = 7 days)
 LT_FIRST_JOBID = 1000      # first job ID on a fresh database
 LT_LOGFILE_PATH = ./logs   # job logs: a directory, or a file (parent becomes the logdir)
-LT_SQLITE_PATH = ./localtasker.db   # SQLite database for the queue and finished jobs
+LT_SQLITE_PATH = ./local-tasker.db   # SQLite database for the queue and finished jobs
 LT_MAXFINISHED = 1000      # how many finished jobs to keep in the list
 LT_MAXCONN = 128           # maximum concurrent client connections
 
@@ -176,7 +176,7 @@ Rules, enforced at startup:
 `config.ini` is gitignored because it names real system users;
 `config.ini.example` is the tracked template — generate a real one with
 `./make.py` or copy the example. Reload user sections at runtime with
-`localtasker -X` (root only; the reload allows adding new users).
+`local-tasker -X` (root only; the reload allows adding new users).
 
 What remains of the environment variables is client-side or crash-handling
 only:
@@ -184,7 +184,7 @@ only:
 | Variable | Purpose |
 |---|---|
 | `LT_SOCKET` | Unix socket path (default `$TMPDIR/socket-lt.root`) |
-| `LT_SERVER_BIN` | path of the `localtaskerhub` binary for auto-launch |
+| `LT_SERVER_BIN` | path of the `local-taskerhub` binary for auto-launch |
 | `LT_SERVICE_NAME` | name shown in the job-list header |
 | `LT_SAVELIST` | crash-recovery file for the job list |
 | `LT_ONFINISH` | default on-finish command |
@@ -196,37 +196,37 @@ only:
 ### Starting and stopping the server
 
 ```bash
-sudo ./localtasker --start-service   # auto-launch the hub and wait for the socket
-sudo ./localtaskerhub --daemon       # or start the hub directly
-sudo ./localtasker -K                # stop the server
+sudo ./local-tasker --start-service   # auto-launch the hub and wait for the socket
+sudo ./local-taskerhub --daemon       # or start the hub directly
+sudo ./local-tasker -K                # stop the server
 ```
 
 ### Option cheat-sheet
 
 | Task | Command |
 |---|---|
-| Submit a job | `localtasker sleep 30`, `localtasker make -j8` |
-| List my jobs | `localtasker -l` |
-| List all users' jobs | `localtasker -A` |
-| Info / state / pid / output path | `localtasker -i [id]`, `-s [id]`, `-p [id]`, `-o [id]` |
-| Tail last 10 lines | `localtasker -t [id]` |
-| Full output | `localtasker -c [id]` |
-| Remove / kill a job | `localtasker -r [id]`, `-k [id]` (SIGTERM) |
-| Wait for a job | `localtasker -w [id]` |
-| Clear finished jobs | `localtasker -C` |
-| Request slots | `localtasker -N 8 make -j8` |
-| Get/set max slots | `localtasker -S`, `localtasker -S 20` (root) |
-| Label a job | `localtasker -L train sleep 30`; read back with `-a [id]` |
-| Depend on a job | `localtasker -D 1001 tar czf out.tgz out/` |
-| Wall-time limit | `localtasker --wtime 30s cmd` (also `3.4m`, `1.5H`, `2d`) |
-| Add/subtract wall time | `localtasker --add-wtime 1h -J 1000` (root; negative allowed) |
+| Submit a job | `local-tasker sleep 30`, `local-tasker make -j8` |
+| List my jobs | `local-tasker -l` |
+| List all users' jobs | `local-tasker -A` |
+| Info / state / pid / output path | `local-tasker -i [id]`, `-s [id]`, `-p [id]`, `-o [id]` |
+| Tail last 10 lines | `local-tasker -t [id]` |
+| Full output | `local-tasker -c [id]` |
+| Remove / kill a job | `local-tasker -r [id]`, `-k [id]` (SIGTERM) |
+| Wait for a job | `local-tasker -w [id]` |
+| Clear finished jobs | `local-tasker -C` |
+| Request slots | `local-tasker -N 8 make -j8` |
+| Get/set max slots | `local-tasker -S`, `local-tasker -S 20` (root) |
+| Label a job | `local-tasker -L train sleep 30`; read back with `-a [id]` |
+| Depend on a job | `local-tasker -D 1001 tar czf out.tgz out/` |
+| Wall-time limit | `local-tasker --wtime 30s cmd` (also `3.4m`, `1.5H`, `2d`) |
+| Add/subtract wall time | `local-tasker --add-wtime 1h -J 1000` (root; negative allowed) |
 | Pause / resume / requeue | `--pause [id]`, `--cont [id]`, `--requeue [id]` |
-| Scheduled start | `localtasker --at +5m cmd` (also `14:00`, `2025-06-01T14:00`) |
-| On-finish callback | `localtasker --on-finish 'echo {jobid} {exitcode}' cmd` |
-| Export the list | `localtasker -M json`, `-M tab`, `-M default` |
-| Reload user config | `localtasker -X` (root) |
-| Suspend / resume a user | `localtasker --suspend bob`, `--resume bob` (root) |
-| Find the job owning a PID | `localtasker --find-by-pid 12345` |
+| Scheduled start | `local-tasker --at +5m cmd` (also `14:00`, `2025-06-01T14:00`) |
+| On-finish callback | `local-tasker --on-finish 'echo {jobid} {exitcode}' cmd` |
+| Export the list | `local-tasker -M json`, `-M tab`, `-M default` |
+| Reload user config | `local-tasker -X` (root) |
+| Suspend / resume a user | `local-tasker --suspend bob`, `--resume bob` (root) |
+| Find the job owning a PID | `local-tasker --find-by-pid 12345` |
 
 Details worth knowing: submission answers `New JobID: N`; a labelled job
 gets its output file named after the label (`train-resnet.1000`), an
@@ -242,36 +242,36 @@ and `bob` (4 slots) — global `LT_SLOTS = 16`. Output trimmed for readability.
 
 ```console
 # alice queues a training run: 8 slots, at most 4 hours, labelled
-alice@ws:~$ localtasker -N 8 --wtime 4h -L train-resnet python train.py --epochs 40
+alice@ws:~$ local-tasker -N 8 --wtime 4h -L train-resnet python train.py --epochs 40
 New JobID: 1000
 
 # bob queues a small build
-bob@ws:~$ localtasker make -j4
+bob@ws:~$ local-tasker make -j4
 New JobID: 1001
 
 # the machine-wide view (-A lists all users' jobs; -l is your own list)
-alice@ws:~$ localtasker -A
+alice@ws:~$ local-tasker -A
 [intel_laptop]
 ID   State     Proc.  User    Label         Time    Command              Log [run=9/16 56.25%]
 1000 running   8      alice   train-...   15.00s   python train.py ...  | /home/alice/train-resnet.1000
 1001 running   1      bob     (..)          2.00s   make -j4             | /home/bob/lt_out.1001
 
 # tail the training log
-alice@ws:~$ localtasker -t 1000
+alice@ws:~$ local-tasker -t 1000
 epoch 39/40 loss=0.60
 epoch 40/40 loss=0.59
 
 # bob wants the tarball built only after his make finished
-bob@ws:~$ localtasker -D 1001 tar czf out.tgz out/
+bob@ws:~$ local-tasker -D 1001 tar czf out.tgz out/
 New JobID: 1002
 
 # alice waits for the training to finish; the command returns afterwards
-alice@ws:~$ localtasker -w 1000
+alice@ws:~$ local-tasker -w 1000
 
 # root keeps the machine in order
-root@ws:~# localtasker --suspend bob    # pause bob's jobs and lock his account
-root@ws:~# localtasker --resume bob
-root@ws:~# localtasker -X               # re-read config.ini after editing users
+root@ws:~# local-tasker --suspend bob    # pause bob's jobs and lock his account
+root@ws:~# local-tasker --resume bob
+root@ws:~# local-tasker -X               # re-read config.ini after editing users
 ```
 
 The `[run=9/16 56.25%]` header field is live global slot usage (8 + 1 of
@@ -285,14 +285,14 @@ Spooler can be installed and run on the same machine at the same time:
 
 | Namespace | Upstream Task Spooler | LocalTasker |
 |---|---|---|
-| binaries | `ts`, `tsd` | `localtasker`, `localtaskerhub` |
+| binaries | `ts`, `tsd` | `local-tasker`, `local-taskerhub` |
 | env vars | `TS_*` | `LT_*` (server settings in `config.ini`) |
 | socket | `socket-ts` | `socket-lt` (`/tmp/socket-lt.root`) |
 | output files | `ts_out.*` | `lt_out.*` |
-| database | `task-spooler.db` | `localtasker.db` |
+| database | `task-spooler.db` | `local-tasker.db` |
 | cgroup dirs | `TASK_SPOOLER_*` | `LOCALTASKER_*` |
-| man page | `ts(1)` | `localtasker(1)` |
-| systemd unit | `task-spooler.service` | `localtasker.service` |
+| man page | `ts(1)` | `local-tasker(1)` |
+| systemd unit | `task-spooler.service` | `local-tasker.service` |
 
 Migrating from "Task Spooler PLUS 2.x"? The README has a dedicated checklist:
 the environment-variable map, the database rename (including the `uid`

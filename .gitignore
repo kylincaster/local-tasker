@@ -36,7 +36,6 @@ build/
 # Generated files
 topology.h
 topology_by*.h
-cpu_bind/topology.h
 
 # Agent/tool scratch state (session logs, local settings, code-graph databases)
 .claude/settings.local.json

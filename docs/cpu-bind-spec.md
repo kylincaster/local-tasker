@@ -247,7 +247,8 @@ return 0;
 ## 七、编译
 
 ```bash
-gcc -std=c11 -Wall -Wextra -c cpu_bind.c -o cpu_bind.o
+# 源码在 src/ 下；topology.h 由 make.py 或 gen_topology_reviewed.py 生成到仓库根目录
+gcc -std=c11 -Wall -Wextra -Isrc -I. -c src/cpu_bind.c -o cpu_bind.o
 ```
 
 ---

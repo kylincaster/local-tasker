@@ -107,6 +107,17 @@ endif
 # `make` records which variant it just produced.
 VARIANT_SUMMARY = cgroups $(CG_VARIANT), cpu-bind $(BIND_VARIANT), $(DEBUG_VARIANT) build, objects in $(OBJDIR)/
 
+# All C sources live in src/, so the pattern rule needs a search path. Object
+# names stay flat ($(OBJDIR)/jobs.o) -- only one file per basename exists.
+SRCDIR := src
+vpath %.c $(SRCDIR)
+vpath %.h $(SRCDIR)
+
+# Headers are included by bare name ("jobs.h"), so src/ must be on the include
+# path. It is -I rather than -iquote because cJSON is vendored under src/cjson/
+# and included as "cjson/cJSON.h" from there.
+CPPFLAGS += -I$(SRCDIR)
+
 COMMON_OBJS = $(OBJDIR)/sockpath.o \
 	$(OBJDIR)/msg.o \
 	$(OBJDIR)/msgdump.o \
@@ -185,8 +196,8 @@ $(OBJDIR)/.linked: | $(OBJDIR)
 $(OBJDIR)/%.o : %.c | $(OBJDIR)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -MMD -MP -c $< -o $@
 
-# cJSON lives in a subdirectory, so the pattern rule above cannot match it.
-$(OBJDIR)/cJSON.o : cjson/cJSON.c | $(OBJDIR)
+# cJSON is vendored in a subdirectory, so vpath cannot locate it.
+$(OBJDIR)/cJSON.o : $(SRCDIR)/cjson/cJSON.c | $(OBJDIR)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -MMD -MP -c $< -o $@
 
 clean:

@@ -28,6 +28,7 @@
 #include "sqlite.h"
 #include "runtime_limit.h"
 #include "cgroups.h"
+#include "resource.h"
 #include "info.h"
 #include "list.h"
 #include "utils.h"
@@ -1376,6 +1377,10 @@ void job_finished(const struct Result *result, int jobid) {
         pinfo_addinfo(&p->info, 100, "Exit status: died with exit code %i\n",
                       p->result.errorlevel);
     }
+
+    /* Read the final cgroup counters while the job cgroup still exists.
+     * new_finished_job() removes it below. */
+    resource_finalize_job(p);
 
     /* Remove from active, optionally add to finished */
     vec_remove(&active_jobs, (size_t)idx);

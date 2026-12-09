@@ -667,7 +667,7 @@ static void print_help(const char *cmd) {
   printf("  -c [id]         Show complete output\n");
   printf("  -p [id]         Show PID\n");
   printf("  -o [id]         Show output file path\n");
-  printf("  -i [id]         Show job info\n");
+  printf("  -i [id]         Show job info and resource usage (CPU/RSS)\n");
   printf("  -s [id]         Show job state\n");
   printf("  -r [id]         Remove job\n");
   printf("  -w [id]         Wait for job completion\n");

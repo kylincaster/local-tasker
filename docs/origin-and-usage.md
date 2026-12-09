@@ -154,6 +154,7 @@ LT_LOGFILE_PATH = ./logs   # job logs: a directory, or a file (parent becomes th
 LT_SQLITE_PATH = ./local-tasker.db   # SQLite database for the queue and finished jobs
 LT_MAXFINISHED = 1000      # how many finished jobs to keep in the list
 LT_MAXCONN = 1000          # maximum concurrent client connections
+LT_RSS_INTERVAL = 5        # RSS sample interval, seconds (0 disables; optional)
 
 [user:root]                # required; also the template for unlisted users
 slots = 10

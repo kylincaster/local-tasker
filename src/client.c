@@ -389,53 +389,6 @@ void c_check_version() {
     error("Error calling the 2nd recv_msg in c_check_version");
 }
 
-/* Format KB to human-readable string (e.g. 1024 → "1.0 MB") */
-static void fmt_size(long kb, char *buf, size_t size) {
-    if (kb < 0) { snprintf(buf, size, "?"); return; }
-    const char *units[] = {"KB", "MB", "GB", "TB"};
-    double val = (double)kb;
-    int u = 0;
-    while (val >= 1024.0 && u < 3) { val /= 1024.0; u++; }
-    if (val < 10)
-        snprintf(buf, size, "%.1f %s", val, units[u]);
-    else
-        snprintf(buf, size, "%.0f %s", val, units[u]);
-}
-
-static void print_job_resource_usage(pid_t pid) {
-    if (pid <= 0) return;
-    if (kill(pid, 0) != 0) return;
-
-    char path[64];
-    char buf[1024];
-    FILE *fp;
-
-    /* --- Memory: RSS & VIRT from /proc/<pid>/status --- */
-    snprintf(path, sizeof(path), "/proc/%d/status", pid);
-    fp = fopen(path, "r");
-    if (fp) {
-        long rss = -1, vsz = -1;
-        while (fgets(buf, sizeof(buf), fp)) {
-            if (rss < 0 && strncmp(buf, "VmRSS:", 6) == 0)
-                sscanf(buf + 6, "%ld", &rss);
-            if (vsz < 0 && strncmp(buf, "VmSize:", 7) == 0)
-                sscanf(buf + 7, "%ld", &vsz);
-        }
-        fclose(fp);
-
-        if (rss >= 0 && vsz >= 0) {
-            char rss_s[32], vsz_s[32];
-            fmt_size(rss, rss_s, sizeof(rss_s));
-            fmt_size(vsz, vsz_s, sizeof(vsz_s));
-            printf("Memory: %s RSS / %s VIRT\n", rss_s, vsz_s);
-        } else if (rss >= 0) {
-            char rss_s[32];
-            fmt_size(rss, rss_s, sizeof(rss_s));
-            printf("Memory: %s RSS\n", rss_s);
-        }
-    }
-}
-
 void c_show_info() {
   struct Msg m = default_msg();
   int res;
@@ -465,33 +418,19 @@ void c_show_info() {
     if (m.type == INFO_DATA) {
       char *buffer;
       enum { DSIZE = 1000 };
-      pid_t job_pid = 0;
 
       /* We're going to output data using the stdout fd */
       fflush(stdout);
       buffer = (char *)malloc(DSIZE);
       do {
         res = recv(server_socket, buffer, DSIZE, 0);
-        if (res > 0) {
+        if (res > 0)
           write(1, buffer, res);
-          /* Extract PID from "PID: NNN" in the server output */
-          char *pid_pos = strstr(buffer, "PID: ");
-          if (pid_pos) {
-            pid_pos += 5;
-            char *end = pid_pos;
-            while (*end >= '0' && *end <= '9') end++;
-            char saved = *end;
-            *end = '\0';
-            job_pid = (pid_t)atoi(pid_pos);
-            *end = saved;
-          }
-        }
       } while (res > 0);
       free(buffer);
-
-      /* Read CPU & memory locally from /proc */
-      if (job_pid > 0)
-          print_job_resource_usage(job_pid);
+      /* The old client-side "Memory: RSS / VIRT" line was removed: RSS is
+       * now part of the whole-job resource block and VIRT is printed there
+       * too, so reading /proc again would duplicate the same numbers. */
     }
   }
 }

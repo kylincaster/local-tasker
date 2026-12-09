@@ -59,6 +59,13 @@ build mode, asks for confirmation, then writes:
   plus `LT_DEFAULT_TOPOLOGY` / `LT_DEFAULT_TOPOLOGY_HT` for binding builds
 - `topology.h` — only for binding builds, via `gen_topology_reviewed.py`
 
+**The build starts with `make clean` by default.** After writing the files,
+`run_make()` runs `make clean` and then `make`, so a variant switch can never
+reuse stale objects or binaries. `--no-clean` skips it. Because the Makefile's
+clean target also runs `killall local-taskerhub`, a running hub is never killed
+silently: an interactive run asks, and a `--yes` run skips the clean (with a
+warning) unless `--force-clean` is given.
+
 **The topology probe runs before the first question.** `probe_topology()` runs
 `gen_topology_reviewed.py --list` (which writes nothing and prints JSON) so a
 host where the generator cannot produce a header — missing `lstopo`, unparsable
@@ -511,6 +518,44 @@ Build with `make CGROUP_V2=1` for cgroups v2, or just `make` for v1 (default). P
 - v1: `/sys/fs/cgroup/cpu/` + `/sys/fs/cgroup/freezer/`
 - v2: `/sys/fs/cgroup/` (unified hierarchy, `cpu.max` + `cgroup.freeze`)
 
+### Resource monitoring (`src/resource.c`)
+
+Per-job CPU and RSS are collected for `local-tasker -i`; no other output
+changes, and the feature degrades to "not available" when a controller is
+missing.
+
+- **CPU** is read from the job cgroup when it finishes (before
+  `cgroups_clean_job()`), so it covers every process in the job: all MPI
+  ranks, children and threads. v1 uses `cpuacct.usage` +
+  `cpuacct.usage_user`/`usage_sys` (fallback `cpuacct.stat`); v2 uses
+  `cpu.stat` (`usage_usec`/`user_usec`/`system_usec`). The accounting cgroup is
+  created **before** the freezer cgroup, so `execute.c`'s wait for
+  `freezer.state` guarantees the command is forked after the process is
+  attached to cpuacct/memory.
+- **RSS** is polled from the memory cgroup by `resource_sample_periodic()`,
+  called once per server `select()` tick; the module applies
+  `LT_RSS_INTERVAL` (default 5 s, `0` disables). v1 uses `memory.stat`'s
+  `rss` field (fallback `memory.usage_in_bytes`); v2 uses `memory.stat`'s
+  `anon` (fallback `memory.current`). Average is `sum/samples` of the samples
+  actually taken; peak is the largest sampled value. Current/peak and the
+  sample sum/count are persisted in new `res_*` columns on `Jobs`/`Finished`
+  (the average is derived on display).
+- **CPU efficiency** is `cpu_total / wall * 100` and is deliberately not
+  clamped; multi-core MPI can exceed 100%.
+- **VIRT** in `-i` is the main PID's `VmSize` (the cgroup has no virtual-size
+  counter), sampled together with RSS so a finished job still shows the last
+  observed value. It is informational and not a whole-job sum.
+- `-i` prints a compact two-level layout: one summary line
+  (`Resource: Wall ... | CPU ...`) and indented `CPU`/`RSS`/`VIRT` lines. The
+  old client-side `Memory: ... RSS / ... VIRT` line was removed.
+- `-i` also emits JSON fields (`cpu_user_us`, `cpu_total_us`,
+  `cpu_efficiency`, `rss_avg_kb`, ...) when a measurement exists.
+- `tools/resource-selftest.sh` runs the v1 paths end to end as uid 0 in a user
+  namespace with a tmpfs `/sys/fs/cgroup` and a cgroup-file emulator. It does
+  **not** prove kernel accounting coverage; a real root run is still the final
+  check. The v2 code paths compile in every v2 variant but could not be run on
+  this cgroups v1 host — treat v2 runtime behaviour as unverified.
+
 ### Configuration (`config.ini`)
 
 All **server** configuration lives in `config.ini`, loaded by `config_load()`
@@ -525,6 +570,7 @@ LT_LOGFILE_PATH = ./logs   # directory, or a file path (parent dir is the logdir
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 1000
+LT_RSS_INTERVAL = 5        # optional; RSS sample seconds, 0 disables
 
 [user:root]                # required; also the template for unlisted users
 slots = 10

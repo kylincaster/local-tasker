@@ -34,6 +34,9 @@
 #define DEFAULT_USER_LOCK_TIME 30
 #define DEFAULT_ROOT_LOCK_TIME 86400
 #define DEFAULT_MAX_WALL_TIME 604800 /* 7 days in seconds */
+/* Low-frequency RSS sampling interval (seconds). Configurable with
+ * LT_RSS_INTERVAL; 0 disables sampling. */
+#define DEFAULT_RSS_INTERVAL 5
 #define DEFAULT_HPC_NAME "intel_laptop"
 
 /* Service name shown in the job list header and in the help text.

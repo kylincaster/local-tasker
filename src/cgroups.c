@@ -33,6 +33,8 @@
 #else
 
 #define CGROUP_V1_CPU_DIR       "/sys/fs/cgroup/cpu"
+#define CGROUP_V1_CPUACCT_DIR   "/sys/fs/cgroup/cpuacct"
+#define CGROUP_V1_MEMORY_DIR    "/sys/fs/cgroup/memory"
 #define CGROUP_V1_FREEZE_DIR    "/sys/fs/cgroup/freezer"
 
 #endif /* CGROUP_V2 */
@@ -78,6 +80,30 @@ static inline int cg_mkdir(char const *path) {
     return 0;
 }
 
+/* Same as cg_write() but silent on failure. Used by the optional accounting
+ * controllers: a kernel without cpuacct/memory accounting must not spam the
+ * server output, and monitoring is allowed to degrade to "not available". */
+static inline int cg_try_write(char const *path, char const *fmt, ...) {
+    char buf[256];
+    va_list ap;
+    int len;
+    int fd;
+    ssize_t ret;
+
+    va_start(ap, fmt);
+    len = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (len < 0)
+        return -1;
+
+    fd = open(path, O_WRONLY);
+    if (fd < 0)
+        return -1;
+    ret = write(fd, buf, (size_t)len);
+    close(fd);
+    return ret == len ? 0 : -1;
+}
+
 static inline void cg_group_name(int jobid, pid_t pid, char *buf, size_t size) {
     snprintf(buf, size, CGROUP_PATTERN, jobid, pid);
 }
@@ -107,12 +133,16 @@ void cgroups_v2_init(void) {
 
     char line[256];
     int has_cpu = 0;
+    int has_memory = 0;
 #ifdef LT_CPU_BIND
     int has_cpuset = 0;
 #endif
     if (fgets(line, sizeof(line), fp)) {
         if (strstr(line, "cpu")) {
             has_cpu = 1;
+        }
+        if (strstr(line, "memory")) {
+            has_memory = 1;
         }
 #ifdef LT_CPU_BIND
         if (strstr(line, "cpuset")) {
@@ -147,6 +177,17 @@ void cgroups_v2_init(void) {
                   "(got \"%s\"). Check parent cgroup subtree_control.",
                   CGROUP_SUBTREE_CONTROL, verify);
         }
+    }
+
+    /* memory is only needed for RSS monitoring. Enabling it is best-effort:
+     * a container may not delegate it, and jobs must still run unmonitored. */
+    if (has_memory) {
+        if (cg_try_write(CGROUP_SUBTREE_CONTROL, "+memory") != 0)
+            warning("cgroup v2: cannot enable 'memory' controller; "
+                    "RSS monitoring will be unavailable");
+    } else {
+        warning("cgroup v2: 'memory' controller not found in %s; "
+                "RSS monitoring will be unavailable", CGROUP_CONTROLLERS);
     }
 
 #ifdef LT_CPU_BIND
@@ -621,11 +662,11 @@ static int cgroups_v1_cleanup_freeze(const char *group) {
     return -1;
 }
 
-static int cgroups_v1_cleanup_cpu(const char *group) {
+static int cgroups_v1_cleanup_controller(const char *base, const char *group) {
     char path[512];
     char procs_path[512];
 
-    snprintf(path, sizeof(path), CGROUP_V1_CPU_DIR "/%s", group);
+    snprintf(path, sizeof(path), "%s/%s", base, group);
 
     if (access(path, F_OK) != 0) {
         return 0;
@@ -694,6 +735,10 @@ static int cgroups_v1_cleanup_cpu(const char *group) {
     return -1;
 }
 
+static int cgroups_v1_cleanup_cpu(const char *group) {
+    return cgroups_v1_cleanup_controller(CGROUP_V1_CPU_DIR, group);
+}
+
 typedef int (*cleanup_func_t)(const char *);
 
 static void cgroups_v1_clean_dir(const char *cg_dir, cleanup_func_t cleanup_func) {
@@ -742,6 +787,325 @@ static int cgroups_v1_cleanup_cpuset(const char *group) {
 
 #endif /* CGROUP_V2 */
 
+/* ================================================================
+ *  Resource accounting — CPU total/user/system and RSS
+ *
+ *  Everything here is optional: a kernel/container without the accounting
+ *  controllers simply reports "not available" instead of failing the job.
+ *  The cgroup is per job (LOCALTASKER_<jobid>_<pid>), so these counters cover
+ *  every process the job created: all MPI ranks, children and threads.
+ * ================================================================ */
+
+static int cg_read_int64_file(const char *path, int64_t *out)
+{
+    FILE *fp;
+    long long v;
+
+    if (out == NULL)
+        return 0;
+    fp = fopen(path, "r");
+    if (fp == NULL)
+        return 0;
+    if (fscanf(fp, "%lld", &v) != 1) {
+        fclose(fp);
+        return 0;
+    }
+    fclose(fp);
+    *out = (int64_t)v;
+    return 1;
+}
+
+/* Read "<key> <integer>" from a cgroup key/value file (cpuacct.stat,
+ * memory.stat, cpu.stat). */
+static int cg_read_kv_int64(const char *path, const char *key, int64_t *out)
+{
+    FILE *fp;
+    char line[512];
+    size_t klen;
+
+    if (out == NULL || key == NULL)
+        return 0;
+    fp = fopen(path, "r");
+    if (fp == NULL)
+        return 0;
+
+    klen = strlen(key);
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        if (strncmp(line, key, klen) == 0 &&
+            (line[klen] == ' ' || line[klen] == '\t')) {
+            long long v;
+            if (sscanf(line + klen, "%lld", &v) == 1) {
+                *out = (int64_t)v;
+                fclose(fp);
+                return 1;
+            }
+            break;
+        }
+    }
+    fclose(fp);
+    return 0;
+}
+
+#ifdef CGROUP_V2
+
+/* NOTE: the v2 runtime paths below are compiled in every `CGROUP_V2=1` build
+ * but could not be exercised on this cgroups v1 development host. Treat their
+ * runtime behaviour as unverified; the v1 paths are covered by
+ * tools/resource-selftest.sh. */
+static int cg_v2_acct_detected;
+static int cg_v2_cpu_acct;
+static int cg_v2_mem_acct;
+
+static void cg_acct_detect(void)
+{
+    if (cg_v2_acct_detected)
+        return;
+    cg_v2_acct_detected = 1;
+    cg_v2_cpu_acct = access(CGROUP_DIR "/cpu.stat", R_OK) == 0;
+    cg_v2_mem_acct = access(CGROUP_DIR "/memory.stat", R_OK) == 0 ||
+                     access(CGROUP_DIR "/memory.current", R_OK) == 0;
+}
+
+/* In the unified hierarchy the job directory already exists (cgroups_v2_cpu
+ * created it and attached the PID), so no extra cgroup is needed for
+ * accounting. */
+static void cgroups_accounting_create(int jobid, pid_t pid)
+{
+    (void)jobid;
+    (void)pid;
+    cg_acct_detect();
+}
+
+static void cgroups_accounting_cleanup(const char *group)
+{
+    (void)group; /* removed together with the unified job cgroup */
+}
+
+static void cgroups_accounting_clean_all(void)
+{
+    /* Nothing separate to scan: cgroups_v2_clean_dir() covers the job dir. */
+}
+
+#else /* CGROUP_V1 */
+
+static int cg_v1_acct_detected;
+static int cg_v1_cpuacct;
+static int cg_v1_cpuacct_combined;
+static int cg_v1_mem;
+static const char *cg_v1_cpuacct_base;
+
+static void cg_acct_detect(void)
+{
+    if (cg_v1_acct_detected)
+        return;
+    cg_v1_acct_detected = 1;
+
+    /* cpu and cpuacct are usually mounted separately on v1, but a combined
+     * "cpu,cpuacct" mount is legal too. Detect which layout this host has. */
+    if (access(CGROUP_V1_CPU_DIR "/cpuacct.usage", R_OK) == 0) {
+        cg_v1_cpuacct = 1;
+        cg_v1_cpuacct_combined = 1;
+        cg_v1_cpuacct_base = CGROUP_V1_CPU_DIR;
+    } else if (access(CGROUP_V1_CPUACCT_DIR "/cpuacct.usage", R_OK) == 0) {
+        cg_v1_cpuacct = 1;
+        cg_v1_cpuacct_base = CGROUP_V1_CPUACCT_DIR;
+    }
+
+    if (access(CGROUP_V1_MEMORY_DIR "/memory.stat", R_OK) == 0)
+        cg_v1_mem = 1;
+}
+
+static int cgroups_v1_cleanup_cpuacct(const char *group)
+{
+    if (!cg_v1_cpuacct || cg_v1_cpuacct_base == NULL)
+        return 0;
+    return cgroups_v1_cleanup_controller(cg_v1_cpuacct_base, group);
+}
+
+static int cgroups_v1_cleanup_mem(const char *group)
+{
+    char path[512];
+
+    if (!cg_v1_mem)
+        return 0;
+    /* A memory cgroup can stay busy on charged page cache after its tasks
+     * exit. Best-effort force reclaim first; the generic remover then retries
+     * rmdir on EBUSY like the other controllers. */
+    snprintf(path, sizeof(path), "%s/%s/memory.force_empty",
+             CGROUP_V1_MEMORY_DIR, group);
+    cg_try_write(path, "1");
+    return cgroups_v1_cleanup_controller(CGROUP_V1_MEMORY_DIR, group);
+}
+
+/* Create the accounting cgroups and put the job's process in them. On v1 each
+ * controller is its own hierarchy: being in the cpu cgroup does not account
+ * the process in cpuacct or memory. Writing the PID here happens before the
+ * freezer cgroup is created, and execute.c waits for the freezer file before
+ * forking the actual command, so the command and all its descendants inherit
+ * membership of every controller. */
+static void cgroups_accounting_create(int jobid, pid_t pid)
+{
+    char group[64];
+    char path[512];
+
+    /* Skipped dependency jobs report pid -1; there is nothing to account. */
+    if (pid <= 0)
+        return;
+
+    cg_acct_detect();
+    cg_group_name(jobid, pid, group, sizeof(group));
+
+    if (cg_v1_cpuacct && !cg_v1_cpuacct_combined) {
+        snprintf(path, sizeof(path), "%s/%s", cg_v1_cpuacct_base, group);
+        if (cg_mkdir(path) == 0) {
+            snprintf(path, sizeof(path), "%s/%s/cgroup.procs",
+                     cg_v1_cpuacct_base, group);
+            if (cg_try_write(path, "%d", (int)pid) != 0)
+                warning("cpuacct: cannot attach job %d pid %d", jobid,
+                        (int)pid);
+        }
+    }
+
+    if (cg_v1_mem) {
+        snprintf(path, sizeof(path), "%s/%s", CGROUP_V1_MEMORY_DIR, group);
+        if (cg_mkdir(path) == 0) {
+            snprintf(path, sizeof(path), "%s/%s/cgroup.procs",
+                     CGROUP_V1_MEMORY_DIR, group);
+            if (cg_try_write(path, "%d", (int)pid) != 0)
+                warning("memory: cannot attach job %d pid %d", jobid, (int)pid);
+        }
+    }
+}
+
+static void cgroups_accounting_cleanup(const char *group)
+{
+    cg_acct_detect();
+    if (cg_v1_cpuacct && !cg_v1_cpuacct_combined)
+        cgroups_v1_cleanup_cpuacct(group);
+    if (cg_v1_mem)
+        cgroups_v1_cleanup_mem(group);
+}
+
+static void cgroups_accounting_clean_all(void)
+{
+    cg_acct_detect();
+    if (cg_v1_cpuacct && !cg_v1_cpuacct_combined)
+        cgroups_v1_clean_dir(cg_v1_cpuacct_base, cgroups_v1_cleanup_cpuacct);
+    if (cg_v1_mem)
+        cgroups_v1_clean_dir(CGROUP_V1_MEMORY_DIR, cgroups_v1_cleanup_mem);
+}
+
+#endif /* CGROUP_V2 */
+
+int cgroups_get_cpu_usage(const struct Job *p, int64_t *user_us,
+                          int64_t *sys_us, int64_t *total_us)
+{
+    char group[64];
+    char path[512];
+    int64_t user = 0, sys = 0, total = 0;
+
+    if (p == NULL || p->pid <= 0)
+        return 0;
+    cg_acct_detect();
+    cg_group_name(p->jobid, p->pid, group, sizeof(group));
+
+#ifdef CGROUP_V2
+    if (!cg_v2_cpu_acct)
+        return 0;
+    snprintf(path, sizeof(path), CGROUP_DIR "/%s/cpu.stat", group);
+    if (!cg_read_kv_int64(path, "usage_usec", &total))
+        return 0;
+    /* user_usec/system_usec exist on kernels >= 5.13. On older kernels only
+     * usage_usec is available; report the split as zero rather than fail. */
+    cg_read_kv_int64(path, "user_usec", &user);
+    cg_read_kv_int64(path, "system_usec", &sys);
+#else
+    if (!cg_v1_cpuacct)
+        return 0;
+
+    snprintf(path, sizeof(path), "%s/%s/cpuacct.usage", cg_v1_cpuacct_base,
+             group);
+    if (!cg_read_int64_file(path, &total))
+        return 0;
+    total /= 1000; /* ns -> us */
+
+    snprintf(path, sizeof(path), "%s/%s/cpuacct.usage_user",
+             cg_v1_cpuacct_base, group);
+    if (cg_read_int64_file(path, &user)) {
+        user /= 1000;
+    } else {
+        long hz = sysconf(_SC_CLK_TCK);
+        snprintf(path, sizeof(path), "%s/%s/cpuacct.stat",
+                 cg_v1_cpuacct_base, group);
+        if (hz > 0 && cg_read_kv_int64(path, "user", &user))
+            user = user * 1000000 / hz;
+        else
+            user = 0;
+    }
+    snprintf(path, sizeof(path), "%s/%s/cpuacct.usage_sys",
+             cg_v1_cpuacct_base, group);
+    if (cg_read_int64_file(path, &sys)) {
+        sys /= 1000;
+    } else {
+        long hz = sysconf(_SC_CLK_TCK);
+        snprintf(path, sizeof(path), "%s/%s/cpuacct.stat",
+                 cg_v1_cpuacct_base, group);
+        if (hz > 0 && cg_read_kv_int64(path, "system", &sys))
+            sys = sys * 1000000 / hz;
+        else
+            sys = 0;
+    }
+#endif
+
+    if (total <= 0)
+        total = user + sys;
+
+    if (user_us) *user_us = user;
+    if (sys_us) *sys_us = sys;
+    if (total_us) *total_us = total;
+    return 1;
+}
+
+int cgroups_get_rss_kb(const struct Job *p, int64_t *rss_kb)
+{
+    char group[64];
+    char path[512];
+    int64_t bytes = 0;
+
+    if (p == NULL || p->pid <= 0 || rss_kb == NULL)
+        return 0;
+    cg_acct_detect();
+    cg_group_name(p->jobid, p->pid, group, sizeof(group));
+
+#ifdef CGROUP_V2
+    if (!cg_v2_mem_acct)
+        return 0;
+    /* v2 has no "rss" field in memory.stat; "anon" is the anonymous-memory
+     * equivalent (RSS without page cache). Fall back to memory.current, which
+     * also includes cache but is still a whole-job value. */
+    snprintf(path, sizeof(path), CGROUP_DIR "/%s/memory.stat", group);
+    if (!cg_read_kv_int64(path, "anon", &bytes)) {
+        snprintf(path, sizeof(path), CGROUP_DIR "/%s/memory.current", group);
+        if (!cg_read_int64_file(path, &bytes))
+            return 0;
+    }
+#else
+    if (!cg_v1_mem)
+        return 0;
+    snprintf(path, sizeof(path), "%s/%s/memory.stat", CGROUP_V1_MEMORY_DIR,
+             group);
+    if (!cg_read_kv_int64(path, "rss", &bytes)) {
+        snprintf(path, sizeof(path), "%s/%s/memory.usage_in_bytes",
+                 CGROUP_V1_MEMORY_DIR, group);
+        if (!cg_read_int64_file(path, &bytes))
+            return 0;
+    }
+#endif
+
+    *rss_kb = bytes / 1024;
+    return 1;
+}
+
 #endif /* !LT_DEBUG_BUILD */
 
 /* ================================================================
@@ -770,6 +1134,17 @@ void cgroups_create_job(const struct Job *p) { (void)p; }
 void cgroups_clean_job(const struct Job *p) { (void)p; }
 void cgroups_clean_all_finished(void) {}
 int cgroups_freeze_ok(int jobid, pid_t pid) { (void)jobid; (void)pid; return 1; }
+
+/* No cgroups in a debug build, hence no accounting: report "not available". */
+int cgroups_get_cpu_usage(const struct Job *p, int64_t *user_us,
+                          int64_t *sys_us, int64_t *total_us) {
+  (void)p; (void)user_us; (void)sys_us; (void)total_us;
+  return 0;
+}
+int cgroups_get_rss_kb(const struct Job *p, int64_t *rss_kb) {
+  (void)p; (void)rss_kb;
+  return 0;
+}
 
 /* server.c calls these at boot under #ifdef CGROUP_V2/#else; both must exist. */
 void cgroups_v1_init(void) {}
@@ -824,8 +1199,13 @@ void cgroups_create_job(const struct Job *p) {
     if (cpus < 1) cpus = 1;
 #ifdef CGROUP_V2
     cgroups_v2_cpu(p->jobid, p->pid, cpus);
+    cgroups_accounting_create(p->jobid, p->pid);
 #else
     cgroups_v1_cpu(p->jobid, p->pid, cpus);
+    /* Attach the process to cpuacct/memory before the freezer cgroup exists:
+     * execute.c waits for the freezer file, so the actual command and every
+     * child it forks inherit all accounting cgroups. */
+    cgroups_accounting_create(p->jobid, p->pid);
     cgroups_v1_mkdir_freeze(p->jobid, p->pid);
 #endif
 }
@@ -858,6 +1238,8 @@ void cgroups_clean_job(const struct Job *p) {
     cgroups_v1_cleanup_cpuset(group);
 #endif
 #endif
+    /* Accounting hierarchies are separate on v1; on v2 this is a no-op. */
+    cgroups_accounting_cleanup(group);
 }
 
 void cgroups_clean_all_finished(void) {
@@ -867,6 +1249,8 @@ void cgroups_clean_all_finished(void) {
     cgroups_v1_clean_dir(CGROUP_V1_CPU_DIR, cgroups_v1_cleanup_cpu);
     cgroups_v1_clean_dir(CGROUP_V1_FREEZE_DIR, cgroups_v1_cleanup_freeze);
 #endif
+    /* Extra accounting hierarchies (v1); no-op on v2. */
+    cgroups_accounting_clean_all();
 }
 
 int cgroups_freeze_ok(int jobid, pid_t pid) {

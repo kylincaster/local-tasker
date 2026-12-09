@@ -29,6 +29,18 @@ void cgroups_v2_init(void);
 #endif
 void cgroups_v1_init(void);
 
+/* ---- resource accounting ------------------------------------------------
+ * CPU time and RSS of the whole job (every process in its cgroup, so all MPI
+ * ranks and children). Values are read from cpuacct.cpuacct.usage /
+ * cpuacct.stat on v1, cpu.stat on v2; RSS from memory.stat (v1: "rss" field,
+ * v2: "anon") with memory.usage_in_bytes / memory.current as fallback.
+ *
+ * Both return 1 on success, 0 when the controller or cgroup is unavailable.
+ * A monitor must degrade gracefully, so failure is never fatal. */
+int cgroups_get_cpu_usage(const struct Job *p, int64_t *user_us,
+                          int64_t *sys_us, int64_t *total_us);
+int cgroups_get_rss_kb(const struct Job *p, int64_t *rss_kb);
+
 /* Returns 1 if new_list contains every CPU/node id of old_list, so switching
  * from old_list to new_list cannot take anything away. NULL/empty old_list
  * means "nothing to lose" -> 1. Parse failures -> 0 (safe: refuse). */

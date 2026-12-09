@@ -27,6 +27,7 @@ struct LtGlobalConfig {
   char sqlite_path[CONFIG_PATH_MAX];
   int max_finished;          /* LT_MAXFINISHED */
   int max_conn;              /* LT_MAXCONN */
+  int rss_interval;          /* LT_RSS_INTERVAL: RSS sampling seconds, 0=off */
 };
 
 /* Per-user limits. slots / max_wall_time are -1 until resolved by inheritance. */

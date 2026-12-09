@@ -146,6 +146,10 @@ expect_fail "zero value" "$BASE
 slots = 0
 " "must be a positive integer"
 
+expect_fail "global key misplaced in [user:*]" "$BASE
+LT_RSS_INTERVAL = 5
+" "belongs to \[global\]"
+
 expect_fail "LT_SLOTS above hard limit" "$(printf '%s' "$BASE" | sed 's/^LT_SLOTS = 16/LT_SLOTS = 99999/')" "exceeds the hard limit"
 
 printf '%s' "$BASE" > ok.ini

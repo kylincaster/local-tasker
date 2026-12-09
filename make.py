@@ -27,6 +27,8 @@ Usage
     ./make.py --yes --mode debug  # non-interactive, explicit build mode
     ./make.py --dry-run           # show what would change, write nothing
     ./make.py --no-make           # configure only, do not build
+    ./make.py --no-clean          # build without `make clean` first
+    ./make.py --force-clean       # clean even if a hub is running (kills it)
 
     # CPU-binding builds also choose how topology.h groups cores:
     ./make.py --mode release-bind --topology by_numa --ht
@@ -110,7 +112,9 @@ MODES = {
 MODE_ORDER = ["release", "release-bind", "release-v2", "release-v2-bind", "debug"]
 
 # config.ini global keys, in the order config.c expects them.
-GLOBAL_KEYS = [
+# Required keys must be present; optional ones may be omitted (config.c falls
+# back to the documented default). Both are accepted while parsing.
+REQUIRED_GLOBAL_KEYS = [
     "LT_SLOTS",
     "LT_MAX_WALL_TIME",
     "LT_FIRST_JOBID",
@@ -119,6 +123,10 @@ GLOBAL_KEYS = [
     "LT_MAXFINISHED",
     "LT_MAXCONN",
 ]
+OPTIONAL_GLOBAL_KEYS = [
+    "LT_RSS_INTERVAL",
+]
+GLOBAL_KEYS = REQUIRED_GLOBAL_KEYS + OPTIONAL_GLOBAL_KEYS
 
 BOLD = "\033[1m"
 DIM = "\033[2m"
@@ -507,14 +515,16 @@ def parse_config(path: Path) -> Detected:
     """Parse config.ini with the same rules config.c enforces.
 
     Raises ConfigProblem with a message the user can act on. This deliberately
-    mirrors config.c: [global] + [user:root] required, every global key present,
-    positive integers only, unknown sections/keys fatal.
+    mirrors config.c: [global] + [user:root] required, every required global
+    key present (LT_RSS_INTERVAL is optional), positive integers only, unknown
+    sections/keys fatal.
     """
     if not path.is_file():
         raise ConfigProblem(f"{path.name} does not exist")
 
     glob: dict[str, str] = {}
     users: dict[str, dict[str, str]] = {}
+    misplaced_globals: list[str] = []
     section: str | None = None
     seen_global = False
     seen_root = False
@@ -557,6 +567,14 @@ def parse_config(path: Path) -> Detected:
             glob[key] = value
         else:
             user = section[5:]
+            # A [global] key accidentally written under [user:*] (an older
+            # make.py appended missing globals at EOF, which lands in the last
+            # user section). Keep its value for the proposal; patch_config_ini
+            # will move the line into [global]. Never reject the file for it.
+            if key in GLOBAL_KEYS:
+                glob.setdefault(key, value)
+                misplaced_globals.append(key)
+                continue
             if key not in ("slots", "max_wall_time"):
                 raise ConfigProblem(
                     f"line {lineno}: unknown key '{key}' in [user:{user}]")
@@ -570,7 +588,7 @@ def parse_config(path: Path) -> Detected:
         raise ConfigProblem("missing required section [global]")
     if not seen_root:
         raise ConfigProblem("missing required section [user:root]")
-    missing = [k for k in GLOBAL_KEYS if k not in glob]
+    missing = [k for k in REQUIRED_GLOBAL_KEYS if k not in glob]
     if missing:
         raise ConfigProblem("missing required key(s) in [global]: "
                             + ", ".join(missing))
@@ -580,6 +598,12 @@ def parse_config(path: Path) -> Detected:
         if not value.isdigit() or int(value) <= 0:
             raise ConfigProblem(
                 f"[global] {key} must be a positive integer (got '{value}')")
+    if "LT_RSS_INTERVAL" in glob:
+        value = glob["LT_RSS_INTERVAL"]
+        if not value.isdigit() or int(value) < 0:
+            raise ConfigProblem(
+                "[global] LT_RSS_INTERVAL must be a non-negative integer "
+                f"(got '{value}')")
     if not users.get("root", {}).get("slots"):
         raise ConfigProblem("[user:root] must define 'slots'")
 
@@ -616,7 +640,7 @@ def parse_config(path: Path) -> Detected:
         effective[name] = Detected(slots=slots, max_wall_time=wall, explicit=True)
 
     return Detected(global_=glob, users=users, effective=effective,
-                    clamped=clamped)
+                    clamped=clamped, misplaced_globals=misplaced_globals)
 
 
 # ---------------------------------------------------------------------------
@@ -701,6 +725,7 @@ def propose_global_config(cpu: Detected, mode: str,
         "LT_SQLITE_PATH": "./local-tasker.db",
         "LT_MAXFINISHED": "1000",
         "LT_MAXCONN": "1000",
+        "LT_RSS_INTERVAL": "5",
     }
 
 
@@ -876,6 +901,8 @@ def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
             "LT_SQLITE_PATH": "SQLite database with the queue and finished jobs.",
             "LT_MAXFINISHED": "How many finished jobs to keep listed.",
             "LT_MAXCONN": "Maximum concurrent client connections.",
+            "LT_RSS_INTERVAL": "RSS sampling interval in seconds for the "
+                               "resource monitor; 0 disables sampling.",
         }[key]
 
     lines = [
@@ -973,6 +1000,13 @@ def patch_config_ini(text: str, glob: dict[str, str],
             pending_glob.pop(key, None)
             out.append(rebuild(line, key, glob[key]))
         elif section and section.startswith("user:"):
+            # Move a misplaced [global] key out of the user section; leaving
+            # it here makes config.c reject the file as "unknown key ... in
+            # [user:NAME]". pending_glob keeps it, so it is re-inserted inside
+            # [global] below.
+            if key in glob:
+                idx += 1
+                continue
             user = section[5:].strip()
             wanted = users.get(user, {})
             if key in wanted:
@@ -986,11 +1020,35 @@ def patch_config_ini(text: str, glob: dict[str, str],
 
     # Append global keys that the file was missing (config.c would reject it,
     # but a partially written file is easier to inspect than a refusal).
+    # They MUST go inside [global]: appending to the end of the file put them
+    # in whatever user section happened to be last ("unknown key
+    # 'LT_RSS_INTERVAL' in [user:test1]"), because an INI key belongs to the
+    # section that precedes it.
     missing_glob = [k for k in GLOBAL_KEYS if k in pending_glob]
     if missing_glob:
-        out.append("")
-        for key in missing_glob:
-            out.append(f"{key} = {pending_glob[key]}")
+        new_glob = [f"{key} = {pending_glob[key]}" for key in missing_glob]
+        header_at = None
+        for pos, line in enumerate(out):
+            if line.strip() == "[global]":
+                header_at = pos
+                break
+        if header_at is None:
+            # No [global] at all: it has to be the first section in the file.
+            out = ["[global]"] + new_glob + [""] + out
+        else:
+            # Insert after the last key/value line of [global], i.e. just
+            # before the next section header (or a blank line that ends it).
+            insert_at = header_at + 1
+            pos = insert_at
+            while pos < len(out):
+                stripped = out[pos].strip()
+                if stripped.startswith("["):
+                    break
+                if stripped and "=" in stripped and not stripped.startswith(("#", ";")):
+                    insert_at = pos + 1
+                pos += 1
+            for offset, line in enumerate(new_glob):
+                out.insert(insert_at + offset, line)
 
     # Append missing user keys inside their own section, or the whole section.
     existing_users = set()
@@ -1340,8 +1398,39 @@ def confirm_users(prompter: Prompter, proposal: dict[str, dict[str, str]],
 # ---------------------------------------------------------------------------
 
 
-def run_make(jobs: int | None, dry_run: bool) -> int:
+def run_make(jobs: int | None, dry_run: bool, clean: bool = True,
+             force_clean: bool = False,
+             prompter: "Prompter | None" = None) -> int:
     heading("Build")
+
+    # Default: wipe stale objects/binaries before building. `make clean` also
+    # runs `killall local-taskerhub`, so never silently kill a live server.
+    if clean:
+        pids = running_server()
+        do_clean = True
+        if pids and not force_clean:
+            if prompter is not None and prompter.interactive:
+                do_clean = prompter.ask_yes_no(
+                    f"a hub is running (pid {', '.join(pids)}); make clean "
+                    f"kills it. Clean anyway?", False)
+            else:
+                warn(f"a hub is running (pid {', '.join(pids)}); skipping "
+                     f"`make clean` so it is not killed (use --force-clean)")
+                do_clean = False
+        if do_clean:
+            cmd = ["make", "clean"]
+            print(f"  $ {' '.join(cmd)}")
+            if not dry_run:
+                try:
+                    proc = subprocess.run(cmd, cwd=str(REPO))
+                except OSError as exc:
+                    bad(f"cannot run make clean: {exc}")
+                    return 1
+                if proc.returncode != 0:
+                    bad(f"make clean exited with status {proc.returncode}")
+                    return proc.returncode
+            print()
+
     cmd = ["make"]
     if jobs and jobs > 1:
         cmd.append(f"-j{jobs}")
@@ -1396,6 +1485,11 @@ def parse_args() -> argparse.Namespace:
                         help="report and show proposed changes, write nothing")
     parser.add_argument("--no-make", action="store_true",
                         help="configure only, do not build")
+    parser.add_argument("--no-clean", action="store_true",
+                        help="do not run `make clean` before building")
+    parser.add_argument("--force-clean", action="store_true",
+                        help="run `make clean` even if a hub is running "
+                             "(it will be killed)")
     parser.add_argument("-j", "--jobs", type=int, default=None,
                         help="pass -jN to make")
     parser.add_argument("--force-config", action="store_true",
@@ -1500,6 +1594,7 @@ def main() -> int:
     must_write_config = (
         cfg is None
         or args.force_config
+        or bool((cfg or {}).get("misplaced_globals"))
         or glob != {k: (existing_global or {}).get(k) for k in GLOBAL_KEYS}
         or users != existing_users
     )
@@ -1533,7 +1628,8 @@ def main() -> int:
         info("run `make` to build with the confirmed defaults")
         return 0
 
-    return run_make(args.jobs, args.dry_run)
+    return run_make(args.jobs, args.dry_run, clean=not args.no_clean,
+                    force_clean=args.force_clean, prompter=prompter)
 
 
 if __name__ == "__main__":

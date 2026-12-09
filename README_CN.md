@@ -13,6 +13,7 @@ LocalTasker 源自 Task Spooler 这一系的任务排队工具，但早已不是
 - **资源管控**——cgroups v1/v2 的 CPU 配额和 freezer 冻结/恢复；可选的 NUMA 感知 CPU 绑定，带 cpuset 和自动碎片整理。
 - **调度能力**——任务依赖（`-D` / `-W`）、墙上时间限制与超时自动暂停/重新排队（`--wtime`、`--add-wtime`）、定时启动（`--at`）、标签和优先级。
 - **可观测性**——`-l` / `-A`、`-i`、`-s`、`-M json|tab|default`、`-t`、`-c`、`-o`、`--find-by-pid`。
+- **资源监测**——`-i` 显示整个任务的 CPU user/system/total、CPU 效率（MPI 多核可超过 100%），以及采样得到的 RSS 平均/峰值/当前值。CPU 数据来自任务 cgroup，覆盖所有 rank/子进程/线程；RSS 以可配置的低频轮询采集；VIRT 为主 PID 的虚拟内存大小。
 - **自动化**——带占位符的 `--on-finish` 回调、`--n-retry`、卡死任务健康检查、服务端环境变量标记。
 - **运维简单**——服务端配置全在 `config.ini`，`./make.py` 负责探测主机，`--daemon` / `--start-service` / `--only-daemon`，以及单实例保护。
 
@@ -73,7 +74,7 @@ EOF" -L test_job sleep 10
 
 ### 首次编译：`./make.py`
 
-`./make.py` 会检查 CPU/NUMA 拓扑（有 hwloc 就用 hwloc，否则读 sysfs）、内核实际提供的 cgroups 版本，以及编译工具链。它给出编译模式和服务端配置的提案，逐项让你确认或修改（回车＝接受推荐值），然后写入 `config.ini` 和 `build-config.mk`，最后执行 `make`。本机跑不了的模式下会直接标为不可用并说明原因。
+`./make.py` 会检查 CPU/NUMA 拓扑（有 hwloc 就用 hwloc，否则读 sysfs）、内核实际提供的 cgroups 版本，以及编译工具链。它给出编译模式和服务端配置的提案，逐项让你确认或修改（回车＝接受推荐值），然后写入 `config.ini` 和 `build-config.mk`，最后先执行 `make clean` 再执行 `make`（可用 `--no-clean` 跳过清理）。本机跑不了的模式下会直接标为不可用并说明原因。
 
 `topology.h` 是 CPU 绑定编译唯一无法缺失的产物，它由现场探测生成、不进仓库。所以生成脚本在**第一个提问之前**就先试跑一次：如果 `gen_topology_reviewed.py` 在这台机器上生不出头文件（没装 hwloc/`lstopo`、拓扑读不出来），绑定模式会带着这个原因直接被标为不可用，而不是等你把问题全答完才失败。选定绑定模式后，`make.py` 会问核心如何分组——`by_l2`、`by_core`、`by_l1`、`by_l3` 或 `by_numa`，并显示每种分组得到的组数与 CPU 数；答案记进 `build-config.mk`，重跑时沿用同一套 CPU 布局。`LT_SLOTS` 也按该拓扑实际的 CPU 数给出。
 
@@ -133,6 +134,7 @@ LT_LOGFILE_PATH = ./logs         # 目录，也可以是文件路径
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000            # 保留的已完成任务数
 LT_MAXCONN = 1000
+LT_RSS_INTERVAL = 5              # RSS 采样间隔（秒），0 表示关闭
 
 [user:root]                      # 必需；同时也是默认模板
 slots = 10
@@ -144,7 +146,7 @@ slots = 4                        # max_wall_time 继承自 [user:root]
 
 规则在启动时强制执行：
 
-- `[global]` 和 `[user:root]` 必需，`[global]` 每一项都必须存在。
+- `[global]` 和 `[user:root]` 必需，`[global]` 的必填项必须存在。`LT_RSS_INTERVAL` 为可选项（默认 5 秒；0 表示关闭 RSS 采样）。
 - 用户设置的值超过对应全局上限时会被截断到上限，并打印提示。
 - `[user:NAME]` 里没写的项从 `[user:root]` 继承；完全没有配置段的用户，连接时继承全部。
 - 未知段/未知键、格式错误的行、非正整数都是致命错误：服务端宁可拒绝启动，也不替你猜。
@@ -250,7 +252,7 @@ usage: ./local-tasker [action] [-nfd] [-L <lab>] [-D <id>] [cmd...]
   -A    列出所有用户的任务   -X    重载用户配置（root）
   -K    停止服务端（root）   -C    清空已完成任务
   -l    列出任务（默认）     -S [n] 查看/设置最大槽位数（root）
-  -t/-c/-p/-o/-i/-s [id]      末尾日志 / 完整输出 / PID / 输出路径 / 信息 / 状态
+  -t/-c/-p/-o/-i/-s [id]      末尾日志 / 完整输出 / PID / 输出路径 / 信息+资源 / 状态
   -r/-w/-k [id]               删除 / 等待 / 发送 SIGTERM
   -T    给所有任务发 SIGTERM（root）  -u/-U 提前 / 交换任务顺序
   -h    帮助                  -V    版本

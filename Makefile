@@ -156,6 +156,7 @@ SERVER_OBJS = $(OBJDIR)/main.o \
 	$(OBJDIR)/cJSON.o \
 	$(OBJDIR)/sqlite.o \
 	$(OBJDIR)/cgroups.o \
+	$(OBJDIR)/resource.o \
 	$(OBJDIR)/vec.o
 ifeq ($(LT_USE_BIND),1)
 SERVER_OBJS += $(OBJDIR)/cpu_bind.o

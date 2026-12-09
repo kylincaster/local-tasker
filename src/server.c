@@ -52,6 +52,7 @@
 #include "server_start.h"
 #include "sqlite.h"
 #include "cgroups.h"
+#include "resource.h"
 #ifdef LT_CPU_BIND
 #include "cpu_bind.h"
 #endif
@@ -367,6 +368,10 @@ void server_main(int notify_fd, char *_path) {
   }
 #endif
 
+  /* Lightweight resource monitoring: CPU via cgroups at job end, RSS via a
+   * low-frequency poller. Purely optional — jobs run normally without it. */
+  resource_init();
+
   if (notify_fd != 0)
     notify_parent(notify_fd);
 
@@ -504,6 +509,10 @@ static void server_loop(int ls) {
             s_check_running_health();
         }
     }
+
+    /* Low-frequency RSS sampling (LT_RSS_INTERVAL, default 5 s). The sampler
+     * keeps its own per-job clock, so a one-second tick costs little. */
+    resource_sample_periodic();
 
     { /* One-time cleanup of orphan QUEUED jobs — ~30 minutes after server start */
         static int cleanup_done = 0;

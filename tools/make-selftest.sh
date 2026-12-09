@@ -171,6 +171,44 @@ grep -q '^\[user:newuser\]' /tmp/patched.ini \
 grep -q '^slots = 6' /tmp/patched.ini \
   && ok "root slots updated" || no "root slots not updated"
 
+# A global key accidentally written under [user:*] (the old make.py appended
+# missing globals at EOF, which lands in the last user section) must be moved
+# back into [global], not left to make config.c reject the file.
+cat > misplaced.ini <<'INI'
+[global]
+LT_SLOTS = 8
+LT_MAX_WALL_TIME = 604800
+LT_FIRST_JOBID = 1000
+LT_LOGFILE_PATH = ./logs
+LT_SQLITE_PATH = ./db.sqlite
+LT_MAXFINISHED = 1000
+LT_MAXCONN = 1000
+
+[user:root]
+slots = 10
+LT_RSS_INTERVAL = 2
+INI
+python3 - <<'PY'
+import importlib.util
+spec = importlib.util.spec_from_file_location("mk", "make.py")
+mk = importlib.util.module_from_spec(spec); spec.loader.exec_module(mk)
+text = open("misplaced.ini").read()
+glob = dict.fromkeys(mk.GLOBAL_KEYS, "1")
+glob["LT_SLOTS"] = "8"
+glob["LT_MAX_WALL_TIME"] = "604800"
+glob["LT_LOGFILE_PATH"] = "./logs"
+glob["LT_SQLITE_PATH"] = "./db.sqlite"
+glob["LT_RSS_INTERVAL"] = "5"
+out = mk.patch_config_ini(text, glob, {"root": {"slots": "6"}})
+head, _, tail = out.partition("[user:root]")
+assert "LT_RSS_INTERVAL = 5" in head, out
+assert "LT_RSS_INTERVAL" not in tail, out
+open("/tmp/misplaced-patched.ini", "w").write(out)
+PY
+grep -q 'LT_RSS_INTERVAL = 5' /tmp/misplaced-patched.ini \
+  && ok "misplaced global key moved into [global]" \
+  || no "misplaced global key not moved"
+
 ############################################################################
 hdr "3. build-config.mk generation"
 ############################################################################
@@ -340,7 +378,18 @@ done
 hdr "5. real build"
 ############################################################################
 D4="$WORK/build"; mkcopy "$D4"; cd "$D4"
-LOG=$(./make.py --yes --mode release 2>&1)
+OUT=$(python3 - <<'PY'
+import importlib.util
+spec = importlib.util.spec_from_file_location("mk", "make.py")
+mk = importlib.util.module_from_spec(spec); spec.loader.exec_module(mk)
+mk.run_make(None, True, clean=True, force_clean=True,
+            prompter=mk.Prompter(assume_yes=True))
+PY
+)
+echo "$OUT" | grep -q 'make clean' \
+  && ok "make.py runs \`make clean\` before building by default" \
+  || no "default make clean missing" "$OUT"
+LOG=$(./make.py --yes --mode release --no-clean 2>&1)
 BUILD_RC=$?
 CMDS=$(echo "$LOG" | grep -cE '^(cc|gcc) ')
 [ "$BUILD_RC" -eq 0 ] && ok "make.py built successfully" \
@@ -354,7 +403,7 @@ if [ -x local-tasker ]; then
 fi
 
 # A debug-mode build must not overwrite the release binaries.
-OUT=$(./make.py --yes --mode debug 2>&1)
+OUT=$(./make.py --yes --mode debug --no-clean 2>&1)
 [ -x local-tasker-debug ] && ok "debug build produced its own binary" \
   || no "debug binary missing"
 if [ -x local-tasker ] && [ -x local-tasker-debug ]; then
@@ -368,7 +417,7 @@ fi
 # broke when the sources moved into src/: the header is written to the repo
 # root, but the quoted include is resolved next to the including file.
 D7="$WORK/bindbuild"; mkcopy "$D7"; cd "$D7"
-LOG=$(./make.py --yes --mode release-bind 2>&1)
+LOG=$(./make.py --yes --mode release-bind --no-clean 2>&1)
 if [ -x local-taskerhub ]; then
   ok "binding build produced a server binary"
   ./local-tasker -V 2>/dev/null | grep -q 'cpu-bind on' \

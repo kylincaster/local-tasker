@@ -19,6 +19,7 @@
 #include "jobs.h"
 #include "list.h"
 #include "info.h"
+#include "resource.h"
 #include "print.h"
 #include "runtime_limit.h"
 #include "error.h"
@@ -160,6 +161,21 @@ static int add_job_to_json_array(struct Job *p, cJSON *jobs) {
     ADD_NUM("realtime",  p->result.real_sec);
     ADD_NUM("cputime_us",  p->result.user_sec);
     ADD_NUM("cputime_sys", p->result.system_sec);
+  }
+
+  /* Whole-job resource usage (cgroup CPU + sampled RSS). Only emitted when it
+   * was actually measured, so jobs from older databases keep their old JSON. */
+  if (p->resource.cpu_valid) {
+    ADD_NUM("cpu_user_us", (double)p->resource.cpu_user_us);
+    ADD_NUM("cpu_sys_us",  (double)p->resource.cpu_sys_us);
+    ADD_NUM("cpu_total_us", (double)p->resource.cpu_total_us);
+    ADD_NUM("wall_us",     (double)p->resource.wall_us);
+    ADD_NUM("cpu_efficiency", resource_cpu_efficiency(&p->resource));
+  }
+  if (p->resource.rss_valid) {
+    ADD_NUM("rss_avg_kb",  (double)resource_rss_avg_kb(&p->resource));
+    ADD_NUM("rss_peak_kb", (double)p->resource.rss_peak_kb);
+    ADD_NUM("rss_cur_kb",  (double)p->resource.rss_cur_kb);
   }
 
   /* SLEEP check */
@@ -434,6 +450,72 @@ void s_job_info(int s, int jobid) {
       fd_nprintf(s, 100, "Pause time: %.4f %c\n", r.value, r.unit);
       r = format_time(t_real);
       fd_nprintf(s, 100, "Elapsed time: %.4f %c\n", r.value, r.unit);
+  }
+
+  /* Whole-job resource usage: CPU counters from the job cgroup (all MPI
+   * ranks/children) and RSS from the low-frequency sampler. Live values are
+   * read on demand for a running/paused job. The layout is one field per
+   * group so new fields (cores, memory limit, ...) can be appended without
+   * reflowing the terminal output:
+   *
+   *   Resource: Wall 6.0s | CPU 0.001s (0.0%)
+   *     CPU: User 0.000s | Sys 0.000s
+   *     RSS: Peak 0.12 | Avg 0.09 | Current 0.12 MiB
+   *     VIRT: 2.7 MiB
+   */
+  {
+    struct ResourceStats rs;
+
+    resource_snapshot(p, &rs);
+    if (resource_has_cpu(&rs) || resource_has_rss(&rs) || rs.wall_us > 0) {
+      char wall[32];
+      char cpu[64];
+
+      if (rs.wall_us > 0)
+        snprintf(wall, sizeof(wall), "%.1fs",
+                 (double)rs.wall_us / 1000000.0);
+      else
+        snprintf(wall, sizeof(wall), "n/a");
+
+      if (resource_has_cpu(&rs))
+        snprintf(cpu, sizeof(cpu), "%.3fs (%.1f%%)",
+                 (double)rs.cpu_total_us / 1000000.0,
+                 resource_cpu_efficiency(&rs));
+      else
+        snprintf(cpu, sizeof(cpu), "n/a");
+
+      fd_nprintf(s, 160, "Resource: Wall %s | CPU %s\n", wall, cpu);
+
+      if (resource_has_cpu(&rs)) {
+        fd_nprintf(s, 160, "  CPU: User %.3fs | Sys %.3fs\n",
+                   (double)rs.cpu_user_us / 1000000.0,
+                   (double)rs.cpu_sys_us / 1000000.0);
+      } else {
+        fd_nprintf(s, 160, "  CPU: not available (cgroup cpuacct/cpu.stat)\n");
+      }
+
+      if (resource_has_rss(&rs)) {
+        char avg[32];
+
+        if (rs.rss_samples > 0)
+          snprintf(avg, sizeof(avg), "%.2f",
+                   (double)resource_rss_avg_kb(&rs) / 1024.0);
+        else
+          snprintf(avg, sizeof(avg), "n/a");
+
+        fd_nprintf(s, 160, "  RSS: Peak %.2f | Avg %s | Current %.2f MiB\n",
+                   (double)rs.rss_peak_kb / 1024.0, avg,
+                   (double)rs.rss_cur_kb / 1024.0);
+      } else {
+        fd_nprintf(s, 160, "  RSS: not available (no samples / no memory controller)\n");
+      }
+
+      /* VIRT is the main PID's virtual size: the cgroup has no VIRT counter.
+       * It is sampled with RSS so a finished job can show the last value. */
+      if (rs.virt_valid)
+        fd_nprintf(s, 160, "  VIRT: %.1f MiB\n",
+                   (double)rs.virt_kb / 1024.0);
+    }
   }
 
   if (p->state == FINISHED) {

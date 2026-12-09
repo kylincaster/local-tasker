@@ -81,6 +81,22 @@ static int parse_pos_int(const char *s, long long *out) {
   return 0;
 }
 
+/* Parse a non-negative integer (0 allowed). Used by the optional
+ * LT_RSS_INTERVAL, where 0 means "disable sampling". */
+static int parse_nonneg_int(const char *s, long long *out) {
+  char *end;
+  long long v;
+
+  if (s == NULL || *s == '\0') return -1;
+  if (!isdigit((unsigned char)s[0])) return -1;
+  errno = 0;
+  v = strtoll(s, &end, 10);
+  if (errno != 0 || *end != '\0') return -1;
+  if (v < 0) return -1;
+  *out = v;
+  return 0;
+}
+
 /* Decide whether LT_LOGFILE_PATH names a directory or a file.
  *   - an existing directory is a directory
  *   - an existing regular file is a file
@@ -189,6 +205,8 @@ static const struct global_key GLOBAL_KEYS[] = {
     {"LT_SQLITE_PATH", 1},
     {"LT_MAXFINISHED", 1},
     {"LT_MAXCONN", 1},
+    /* Optional: absent means DEFAULT_RSS_INTERVAL (5 s), 0 disables sampling. */
+    {"LT_RSS_INTERVAL", 0},
     {NULL, 0}};
 
 static int is_global_key(const char *k) {
@@ -199,7 +217,7 @@ static int is_global_key(const char *k) {
 
 /* ---- parsing ---------------------------------------------------------- */
 
-static int seen_global[7];
+static int seen_global[8];
 static int seen_user_root;
 
 static void set_global(const char *key, const char *val, int lineno,
@@ -218,6 +236,18 @@ static void set_global(const char *key, const char *val, int lineno,
       config_fatal("%s:%d: LT_SQLITE_PATH must not be empty", path, lineno);
     snprintf(g.sqlite_path, sizeof(g.sqlite_path), "%s", val);
     seen_global[4] = 1;
+    return;
+  }
+  if (strcmp(key, "LT_RSS_INTERVAL") == 0) {
+    /* Optional monitoring knob; 0 disables RSS sampling. */
+    if (parse_nonneg_int(val, &v) != 0)
+      config_fatal("%s:%d: LT_RSS_INTERVAL must be a non-negative integer "
+                   "(got '%s')", path, lineno, val);
+    if (v > INT_MAX)
+      config_fatal("%s:%d: LT_RSS_INTERVAL=%lld is out of range",
+                   path, lineno, v);
+    g.rss_interval = (int)v;
+    seen_global[7] = 1;
     return;
   }
 
@@ -254,6 +284,16 @@ static void set_user_limit(const char *user, const char *key,
   long long v;
 
   if (u == NULL) return;
+
+  /* An INI key belongs to the section that precedes it. A global key in a
+   * user section is a layout mistake (usually from appending at EOF), so say
+   * exactly where it belongs instead of a bare "unknown key" (or, worse, a
+   * confusing "must be a positive integer" for LT_LOGFILE_PATH). */
+  if (is_global_key(key)) {
+    config_fatal("%s:%d: '%s' belongs to [global], not [user:%s]",
+                 path, lineno, key, user);
+  }
+
   if (parse_pos_int(val, &v) != 0)
     config_fatal("%s:%d: [user:%s] %s must be a positive integer (got '%s')",
                  path, lineno, user, key, val);
@@ -435,6 +475,7 @@ int config_load(const char *explicit_path) {
   char *slash;
 
   memset(&g, 0, sizeof(g));
+  g.rss_interval = DEFAULT_RSS_INTERVAL;
   memset(seen_global, 0, sizeof(seen_global));
   seen_user_root = 0;
 
@@ -520,6 +561,8 @@ void config_dump(FILE *out) {
   fprintf(out, "  LT_SQLITE_PATH  = %s\n", g.sqlite_path);
   fprintf(out, "  LT_MAXFINISHED  = %d\n", g.max_finished);
   fprintf(out, "  LT_MAXCONN      = %d\n", g.max_conn);
+  fprintf(out, "  LT_RSS_INTERVAL = %d%s\n", g.rss_interval,
+          g.rss_interval > 0 ? " s" : " (RSS sampling disabled)");
   fprintf(out, "  Users (slots / max_wall_time):\n");
   fprintf(out, "    %-12s %5d / %lld   (root: also the default for unlisted users)\n",
           "root", root_limit.slots, (long long)root_limit.max_wall_time);

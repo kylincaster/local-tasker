@@ -13,6 +13,7 @@ LocalTasker comes from the Task Spooler family of job spoolers, but it is no lon
 - **Resource control** — cgroups v1/v2 CPU quotas and freezer-based pause/resume; optional NUMA-aware CPU binding with cpuset and automatic defragmentation.
 - **Scheduling** — dependencies (`-D` / `-W`), wall-time limits with auto-pause and requeue (`--wtime`, `--add-wtime`), delayed start (`--at`), labels and priorities.
 - **Visibility** — `-l` / `-A`, `-i`, `-s`, `-M json|tab|default`, `-t`, `-c`, `-o`, `--find-by-pid`.
+- **Resource monitoring** — `-i` reports whole-job CPU user/system/total, CPU efficiency (may exceed 100% for MPI), sampled RSS average/peak/current, and main-PID VIRT. CPU comes from the job cgroup, so it covers every rank/child/thread; RSS is polled at a configurable low frequency.
 - **Automation** — `--on-finish` hooks with placeholders, `--n-retry`, stuck-job health checks, server-side environment flags.
 - **Simple operations** — all server settings in `config.ini`, host detection via `./make.py`, `--daemon` / `--start-service` / `--only-daemon`, single-instance guard.
 
@@ -73,7 +74,7 @@ Once the job ends, `job-<id>.info` holds the resolved values — handy for loggi
 
 ### First build: `./make.py`
 
-`./make.py` checks CPU/NUMA topology (hwloc or sysfs), the cgroups version actually available in the kernel, and the toolchain. It proposes a build mode and server configuration, asks you to confirm or adjust each value (Enter accepts), writes `config.ini` and `build-config.mk`, then runs `make`. A mode the host cannot run is reported as unavailable with the reason.
+`./make.py` checks CPU/NUMA topology (hwloc or sysfs), the cgroups version actually available in the kernel, and the toolchain. It proposes a build mode and server configuration, asks you to confirm or adjust each value (Enter accepts), writes `config.ini` and `build-config.mk`, then runs `make clean` followed by `make` (use `--no-clean` to skip the clean). A mode the host cannot run is reported as unavailable with the reason.
 
 `topology.h` is the one artefact a CPU-binding build cannot compile without, and it is generated from live host detection rather than shipped. So the generator is probed **before** the first question: if `gen_topology_reviewed.py` cannot produce a header on this host (no hwloc/`lstopo`, unreadable topology), the binding modes are marked unavailable with that reason instead of failing after you have already confirmed everything. When you do pick a binding mode, `make.py` asks how cores should be grouped — `by_l2`, `by_core`, `by_l1`, `by_l3` or `by_numa`, showing the group and CPU count each gives — and remembers the answer in `build-config.mk`, so a re-run keeps the same CPU layout. `LT_SLOTS` is proposed from that topology's real CPU count.
 
@@ -133,6 +134,7 @@ LT_LOGFILE_PATH = ./logs         # directory, or a file path
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000            # finished jobs retained
 LT_MAXCONN = 1000
+LT_RSS_INTERVAL = 5              # RSS sample interval, seconds; 0 disables
 
 [user:root]                      # required; also the default template
 slots = 10
@@ -144,7 +146,7 @@ slots = 4                        # max_wall_time inherited from [user:root]
 
 Rules, all enforced at startup:
 
-- `[global]` and `[user:root]` are required, and every `[global]` key must be present.
+- `[global]` and `[user:root]` are required, and every required `[global]` key must be present. `LT_RSS_INTERVAL` is optional (default 5 s; 0 disables RSS sampling).
 - A user value above the matching global cap is clamped (and reported).
 - Missing keys in `[user:NAME]` are inherited from `[user:root]`; a user with no section inherits all of it on connect.
 - Unknown sections/keys, malformed lines and non-positive numbers are fatal — the server refuses to start rather than guessing.
@@ -250,7 +252,7 @@ Actions:
   -A    List all users' jobs      -X    Reload user config (root)
   -K    Stop server (root)        -C    Clear finished jobs
   -l    List jobs (default)       -S [n] Get/set max slots (root)
-  -t/-c/-p/-o/-i/-s [id]          Tail / full output / PID / output path / info / state
+  -t/-c/-p/-o/-i/-s [id]          Tail / full output / PID / output path / info+resources / state
   -r/-w/-k [id]                   Remove / wait / SIGTERM
   -T    SIGTERM all jobs (root)   -u/-U Prioritize / swap jobs
   -h    Help                       -V    Version

@@ -4,6 +4,26 @@ All notable changes to LocalTasker.
 
 ## [Unreleased]
 
+### Added — lightweight resource monitoring (`-i`)
+
+- `local-tasker -i [id]` now also reports whole-job resource usage in a compact
+  `Resource: Wall ... | CPU ...` summary with indented `CPU`, `RSS` and `VIRT`
+  lines. CPU user/system/total and efficiency are shown; efficiency is not
+  clamped (MPI can exceed 100%).
+- CPU counters come from the job cgroup (`cpuacct` on v1, `cpu.stat` on v2), so
+  they cover every MPI rank, child and thread. The accounting cgroups are
+  created before the freezer cgroup, before the command is forked.
+- RSS is sampled at a low frequency from the memory cgroup. The interval is
+  configurable with the optional `LT_RSS_INTERVAL` key (default 5 s; 0
+  disables sampling). Average is computed from the samples actually taken;
+  peak is the largest sampled value.
+- Resource values are stored in new `res_*` columns on `Jobs`/`Finished` and
+  survive a server restart; `-M json` emits the measured fields too.
+- Missing controllers degrade to "not available" instead of failing a job.
+- `tools/resource-selftest.sh` exercises the cgroups v1 paths end to end in a
+  user namespace. The cgroups v2 paths compile but are marked unverified on
+  this v1 host.
+
 ### Added — `make.py`: host detection, config generation, build defaults
 
 First-run setup now starts from `./make.py` instead of a bare `make`:
@@ -25,8 +45,11 @@ scan the host -> CPU topology, cgroups v1/v2, toolchain, config.ini
   `CGROUP_V2` / `LT_CPU_BIND` defaults; the Makefile `-include`s it.
 - Validates `config.ini` using the same rules as `config.c` before writing, and
   patches values in place so hand-written comments and layout survive.
-- `--yes`, `--mode`, `--dry-run`, `--no-make`, `-j` for non-interactive and
-  scripted use.
+- `--yes`, `--mode`, `--dry-run`, `--no-make`, `--no-clean`, `--force-clean`,
+  `-j` for non-interactive and scripted use.
+- The build step runs `make clean` before `make` by default, so a variant
+  switch cannot reuse stale objects. A running hub is never killed silently:
+  interactive runs ask, and `--yes` skips the clean unless `--force-clean`.
 
 ### Changed — Makefile: `build-config.mk` defaults, real booleans
 

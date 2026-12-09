@@ -50,6 +50,32 @@ struct Procinfo {
   time_t boot_time;
 };
 
+/* Resource usage of one job. CPU times come from the job's cgroup
+ * (cpuacct on v1, cpu.stat on v2), so they cover every process of the job:
+ * all MPI ranks, grandchildren and threads. RSS is sampled at a low frequency
+ * from the same cgroup (memory controller), so it also covers the whole job.
+ *
+ * All CPU/wall values are microseconds, all RSS/VIRT values are KiB. The
+ * *_valid flags distinguish "not measured" (0) from a real zero (1). rss_sum_kb
+ * is kept so the average is always sum/samples of the data actually collected;
+ * virt_kb is only the main PID's VmSize (the cgroup has no VIRT counter);
+ * rss_last_sample is runtime-only and is not persisted. */
+struct ResourceStats {
+  int64_t cpu_user_us;
+  int64_t cpu_sys_us;
+  int64_t cpu_total_us;
+  int64_t wall_us;
+  int64_t rss_cur_kb;
+  int64_t rss_sum_kb;
+  int64_t rss_peak_kb;
+  int64_t rss_samples;
+  int64_t virt_kb;
+  time_t rss_last_sample;
+  int cpu_valid;
+  int rss_valid;
+  int virt_valid;
+};
+
 struct Job {
   int jobid;
   char *command;
@@ -71,6 +97,7 @@ struct Job {
   int dependency_errorlevel;
   char *label;
   struct Procinfo info;
+  struct ResourceStats resource;
   int num_slots;
   int num_allocated;
   int no_cpu_binding;

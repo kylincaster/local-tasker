@@ -35,6 +35,11 @@ LT_MAXFINISHED = 1000
 # Maximum concurrent client connections.
 LT_MAXCONN = 1000
 
+# RSS sampling interval in seconds for the resource monitor (default: 5).
+# Set to 0 to disable RSS sampling. CPU totals are still collected from the
+# job cgroup at completion. Optional key: omit it to use the default.
+LT_RSS_INTERVAL = 5
+
 
 # [user:root] is required. It defines the root user's own limits AND acts as the
 # default template for every user that has no explicit [user:NAME] section.

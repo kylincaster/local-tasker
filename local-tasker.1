@@ -35,7 +35,12 @@ Show PID of the given job (last job if unspecified).
 Show output file path of the given job.
 .TP
 \fB\-i\fR [\fIid\fR]
-Display detailed info about the given job.
+Display detailed info about the given job, including whole-job resource
+usage: wall time, CPU user/system/total time, CPU efficiency, RSS
+average/peak/current, and the main PID's VIRT. CPU comes from the job cgroup
+(all ranks, children and threads), so efficiency may exceed 100% for
+multi-core MPI jobs. RSS is sampled at a low frequency
+(\fBLT_RSS_INTERVAL\fR, default 5 seconds).
 .TP
 \fB\-s\fR [\fIid\fR]
 Show state of the given job.
@@ -267,6 +272,7 @@ LT_LOGFILE_PATH = ./logs
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
+LT_RSS_INTERVAL = 5
 
 [user:root]
 slots = 10
@@ -278,8 +284,9 @@ max_wall_time = 324800
 .fi
 .RE
 .PP
-\fB[global]\fR and \fB[user:root]\fR are required, and every global key must
-be present. \fB[user:root]\fR holds the root user's limits and doubles as the
+\fB[global]\fR and \fB[user:root]\fR are required, and every required global
+key must be present. \fBLT_RSS_INTERVAL\fR is optional: it sets the RSS
+sampling interval in seconds (default 5, 0 disables sampling). \fB[user:root]\fR holds the root user's limits and doubles as the
 template for users without their own section. A user value above the matching
 global cap is clamped to it. A key omitted from \fB[user:NAME]\fR is inherited
 from \fB[user:root]\fR, and a user with no section at all inherits it on

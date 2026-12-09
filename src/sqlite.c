@@ -88,6 +88,47 @@ int close_sqlite() {
   return sqlite3_close(db);
 }
 
+/* Append the resource-monitoring columns. Older databases get them through
+ * ALTER TABLE; the columns are deliberately NOT in CREATE TABLE so that a
+ * fresh and an upgraded database have the same column order (create first,
+ * then ALTER schedule_time, then these). A duplicate-column error on a table
+ * that already has them is expected and ignored. */
+static int add_resource_columns(const char *table) {
+  static const char *cols[] = {
+      "res_cpu_user_us INT NOT NULL DEFAULT 0",
+      "res_cpu_sys_us INT NOT NULL DEFAULT 0",
+      "res_cpu_total_us INT NOT NULL DEFAULT 0",
+      "res_wall_us INT NOT NULL DEFAULT 0",
+      "res_rss_cur_kb INT NOT NULL DEFAULT 0",
+      "res_rss_sum_kb INT NOT NULL DEFAULT 0",
+      "res_rss_peak_kb INT NOT NULL DEFAULT 0",
+      "res_rss_samples INT NOT NULL DEFAULT 0",
+      "res_cpu_valid INT NOT NULL DEFAULT 0",
+      "res_rss_valid INT NOT NULL DEFAULT 0",
+      "res_virt_kb INT NOT NULL DEFAULT 0",
+      "res_virt_valid INT NOT NULL DEFAULT 0",
+  };
+  char stmt[256];
+  char *err_msg = NULL;
+
+  for (size_t i = 0; i < sizeof(cols) / sizeof(cols[0]); i++) {
+    snprintf(stmt, sizeof(stmt), "ALTER TABLE %s ADD COLUMN %s", table,
+             cols[i]);
+    if (sqlite3_exec(db, stmt, 0, 0, &err_msg) != SQLITE_OK) {
+      /* "duplicate column name" means this database is already migrated. */
+      if (err_msg == NULL || strstr(err_msg, "duplicate column name") == NULL) {
+        fprintf(stderr, "[open_sqlite] cannot add column to %s: %s\n",
+                table, err_msg ? err_msg : "unknown error");
+        sqlite3_free(err_msg);
+        return -1;
+      }
+      sqlite3_free(err_msg);
+      err_msg = NULL;
+    }
+  }
+  return 0;
+}
+
 int open_sqlite() {
   const char *path = get_sqlite_path();
   int rc;
@@ -138,6 +179,8 @@ int open_sqlite() {
   rc = sqlite3_exec(db, sql, 0, 0, &zErrMsg);
   if (rc == SQLITE_OK)
       sqlite3_exec(db, "ALTER TABLE Jobs ADD COLUMN schedule_time INT NOT NULL DEFAULT 0", 0, 0, 0);
+  if (add_resource_columns("Jobs") != 0)
+    error_flag--;
 
   if (rc != SQLITE_OK) {
     sqlite3_free(zErrMsg);
@@ -179,6 +222,8 @@ int open_sqlite() {
   rc = sqlite3_exec(db, sql2, 0, 0, &zErrMsg);
   if (rc == SQLITE_OK)
       sqlite3_exec(db, "ALTER TABLE Finished ADD COLUMN schedule_time INT NOT NULL DEFAULT 0", 0, 0, 0);
+  if (add_resource_columns("Finished") != 0)
+    error_flag--;
 
   if (rc != SQLITE_OK) {
     printf("[open_sqlite1] SQL error: %s\n", zErrMsg);
@@ -323,6 +368,7 @@ int delete_DB(int jobid, const char *table) {
 static int edit_DB(struct Job *job, const char *table, const char *action) {
   struct Result *result = &(job->result);
   struct Procinfo *info = &(job->info);
+  struct ResourceStats *resource = &(job->resource);
   const char *label = job->label == NULL ? "(..)" : job->label;
   int err = 0;
   int order_id = get_order_id(job->jobid, &err);
@@ -354,11 +400,15 @@ static int edit_DB(struct Job *job, const char *table, const char *action) {
       "ptr,nchars,allocchars,wall_time,schedule_time,"
       "enqueue_time,start_time,end_time,"
       "pause_time,pause_duration,end_time_ms, "
-      "order_id, command_strip, work_dir)"
+      "order_id, command_strip, work_dir,"
+      "res_cpu_user_us,res_cpu_sys_us,res_cpu_total_us,res_wall_us,"
+      "res_rss_cur_kb,res_rss_sum_kb,res_rss_peak_kb,res_rss_samples,"
+      "res_cpu_valid,res_rss_valid,res_virt_kb,res_virt_valid)"
       "VALUES (%d,'%s',%d,'%s',%d,%d,%d,%d,'%s',%d,'%s',%d,%d,'%s','',%d,"
       "%d,%d,%d,%ld,%ld,%ld,%d,"
       "'%s',%d,%d,%ld,%ld,'%ld','%ld','%ld','%ld','%ld','%ld', "
-      "%d, %d,'%s');",
+      "%d, %d,'%s',"
+      "%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%d,%d,%lld,%d);",
       action, table, job->jobid, esc_command, job->state, esc_output,
       job->store_output, job->pid, uid, job->should_keep_finished,
       esc_depend, // job->depend_on,
@@ -369,7 +419,19 @@ static int edit_DB(struct Job *job, const char *table, const char *action) {
       esc_ptr, info->nchars, info->allocchars, job->wall_time, job->schedule_time, info->enqueue_time,
       info->start_time, info->end_time,
       info->pause_time, info->pause_duration, info->boot_time,
-      order_id, job->command_strip, esc_work_dir);
+      order_id, job->command_strip, esc_work_dir,
+      (long long)resource->cpu_user_us,
+      (long long)resource->cpu_sys_us,
+      (long long)resource->cpu_total_us,
+      (long long)resource->wall_us,
+      (long long)resource->rss_cur_kb,
+      (long long)resource->rss_sum_kb,
+      (long long)resource->rss_peak_kb,
+      (long long)resource->rss_samples,
+      resource->cpu_valid,
+      resource->rss_valid,
+      (long long)resource->virt_kb,
+      resource->virt_valid);
   char *errmsg = NULL;
   int rs = sqlite3_exec(db, sql, NULL, NULL, &errmsg);
   free(depend_on);
@@ -608,6 +670,20 @@ struct Job *read_DB(int jobid, const char *table) {
     copy_with_nullcheck(&(job->work_dir), sql);
 
     job->schedule_time = sqlite3_column_int64(stmt, 36);
+
+    job->resource.cpu_user_us = sqlite3_column_int64(stmt, 37);
+    job->resource.cpu_sys_us = sqlite3_column_int64(stmt, 38);
+    job->resource.cpu_total_us = sqlite3_column_int64(stmt, 39);
+    job->resource.wall_us = sqlite3_column_int64(stmt, 40);
+    job->resource.rss_cur_kb = sqlite3_column_int64(stmt, 41);
+    job->resource.rss_sum_kb = sqlite3_column_int64(stmt, 42);
+    job->resource.rss_peak_kb = sqlite3_column_int64(stmt, 43);
+    job->resource.rss_samples = sqlite3_column_int64(stmt, 44);
+    job->resource.cpu_valid = sqlite3_column_int(stmt, 45);
+    job->resource.rss_valid = sqlite3_column_int(stmt, 46);
+    job->resource.virt_kb = sqlite3_column_int64(stmt, 47);
+    job->resource.virt_valid = sqlite3_column_int(stmt, 48);
+    job->resource.rss_last_sample = 0;
 
   } else {
     fprintf(stderr, "[read_DB] no row found for job %d in %s\n", jobid, table);

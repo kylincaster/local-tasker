@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-gen_topology_reviewed.py — Generate topology.h from hwloc/lstopo XML.
+gen_topology.py — Generate topology.h from hwloc/lstopo XML.
 
 Usage:
-    python3 gen_topology_reviewed.py        # auto-select strategy
-    python3 gen_topology_reviewed.py by_l2  # choose strategy
-    python3 gen_topology_reviewed.py by_l2 --ht   # include SMT siblings (--ht)
-    python3 gen_topology_reviewed.py --output topology.h --max-groups 32
-    python3 gen_topology_reviewed.py --list       # report strategies as JSON
+    python3 gen_topology.py        # auto-select strategy
+    python3 gen_topology.py by_l2  # choose strategy
+    python3 gen_topology.py by_l2 --ht   # include SMT siblings (--ht)
+    python3 gen_topology.py --output topology.h --max-groups 32
+    python3 gen_topology.py --list       # report strategies as JSON
 
 --list runs the same detection as a real generation but writes nothing and
 prints one JSON object on stdout. ./make.py uses it to offer the available

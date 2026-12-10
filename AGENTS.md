@@ -57,7 +57,7 @@ build mode, asks for confirmation, then writes:
   `src/config.c` before writing
 - `build-config.mk` — the confirmed `DEBUG` / `CGROUP_V2` / `LT_CPU_BIND` defaults,
   plus `LT_DEFAULT_TOPOLOGY` / `LT_DEFAULT_TOPOLOGY_HT` for binding builds
-- `topology.h` — only for binding builds, via `gen_topology_reviewed.py`
+- `topology.h` — only for binding builds, via `gen_topology.py`
 
 **The build starts with `make clean` by default.** After writing the files,
 `run_make()` runs `make clean` and then `make`, so a variant switch can never
@@ -67,7 +67,7 @@ silently: an interactive run asks, and a `--yes` run skips the clean (with a
 warning) unless `--force-clean` is given.
 
 **The topology probe runs before the first question.** `probe_topology()` runs
-`gen_topology_reviewed.py --list` (which writes nothing and prints JSON) so a
+`gen_topology.py --list` (which writes nothing and prints JSON) so a
 host where the generator cannot produce a header — missing `lstopo`, unparsable
 XML, a topology the script refuses — is reported as an environment problem and
 the binding modes are marked unavailable *before* the user confirms anything.
@@ -110,7 +110,7 @@ defaults and otherwise owns all build logic. Keep it that way:
   produced a debug build for `make DEBUG=0` and a v2 backend for
   `make CGROUP_V2=0`.
 - `LT_CPU_BIND` is never proposed automatically. It needs a working
-  `gen_topology_reviewed.py` (hwloc/`lstopo`) for `topology.h` and carries the
+  `gen_topology.py` (hwloc/`lstopo`) for `topology.h` and carries the
   MPI/cpuset caveats documented under Known Issues.
 - A binding build without `topology.h` is caught by a Makefile rule that prints
   how to generate it, instead of a bare missing-header error from a deep include.
@@ -314,7 +314,9 @@ sudo dnf install hwloc
 hwloc-calc --version
 ```
 
-**Topology detection** — `gen_topology.py` issues these hwloc-calc queries:
+**Topology detection** — the current `gen_topology.py` parses `lstopo --of xml`
+instead (one process, no repeated CLI queries). The legacy
+`tools/gen_topology.py` issues these hwloc-calc queries:
 
 ```bash
 # 1. Count objects of each type
@@ -338,10 +340,10 @@ The `--physical` flag on PU queries excludes Hyper-Threading siblings (HT exclud
 
 **Generating topology headers**:
 ```bash
-python3 gen_topology_reviewed.py            # auto-select, writes topology.h
-python3 gen_topology_reviewed.py by_l2      # a specific strategy
-python3 gen_topology_reviewed.py --ht       # include SMT siblings
-python3 gen_topology_reviewed.py --list     # JSON: which strategies work here
+python3 gen_topology.py            # auto-select, writes topology.h
+python3 gen_topology.py by_l2      # a specific strategy
+python3 gen_topology.py --ht       # include SMT siblings
+python3 gen_topology.py --list     # JSON: which strategies work here
 
 # or let make.py do it when you confirm a binding build (interactive choice of
 # grouping strategy; --topology / --ht skip the corresponding question):
@@ -498,7 +500,7 @@ slots = 4          # max_wall_time omitted -> inherited from [user:root]
 
 Optional compile-time feature activated with `make LT_CPU_BIND=1`.
 
-1. **gen_topology_reviewed.py** (current; `./make.py` calls it) — runs `lstopo --of xml`, parses the hwloc XML, and writes `topology.h` with `#define` constants (`NUM_NODES`, `NUM_GROUPS`, `MAX_CORES_PER_GROUP`, `MAX_OS_CPU`, `MAX_GROUPS_PER_NODE`) + `TOPOLOGY_INIT` macro. `MAX_GROUPS_PER_NODE` is required: `src/cpu_bind.h` declares `int group_ids[MAX_GROUPS_PER_NODE]`, so a header without it does not compile. The older `tools/gen_topology.py` shells out to `hwloc-calc` and is kept for reference. Handles HT exclusion/inclusion. Skips trivial strategies (1:1 object-to-core mapping) and rejects duplicate topologies. Defaults to the first valid strategy in `by_l2, by_core, by_l1, by_l3, by_numa` order, but `make.py` asks and passes the result explicitly, so the default order only matters for a hand-run generator.
+1. **`gen_topology.py`** (repo root, current; `./make.py` calls it) — runs `lstopo --of xml`, parses the hwloc XML, and writes `topology.h` with `#define` constants (`NUM_NODES`, `NUM_GROUPS`, `MAX_CORES_PER_GROUP`, `MAX_OS_CPU`, `MAX_GROUPS_PER_NODE`) + `TOPOLOGY_INIT` macro. `MAX_GROUPS_PER_NODE` is required: `src/cpu_bind.h` declares `int group_ids[MAX_GROUPS_PER_NODE]`, so a header without it does not compile. Its older namesake `tools/gen_topology.py` shells out to `hwloc-calc` instead and is kept for reference only. Handles HT exclusion/inclusion. Skips trivial strategies (1:1 object-to-core mapping) and rejects duplicate topologies. Defaults to the first valid strategy in `by_l2, by_core, by_l1, by_l3, by_numa` order, but `make.py` asks and passes the result explicitly, so the default order only matters for a hand-run generator.
 2. **src/cpu_bind.c** — allocator: best-fit group selection, cross-node merge. Tracks CPU ownership via `cpu_owner[]` array using real job IDs.
 3. **`cpu_bind_defrag()`** — two-phase NUMA-aware defrag triggered after each job finishes:
    - Phase 1-2: freeze quality>0 jobs, rebuild allocation state, restore quality=0 allocs

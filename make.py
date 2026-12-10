@@ -55,9 +55,9 @@ REPO = Path(__file__).resolve().parent
 BUILD_CONFIG = REPO / "build-config.mk"
 CONFIG_INI = REPO / "config.ini"
 TOPOLOGY_H = REPO / "topology.h"
-TOPOLOGY_GEN = REPO / "gen_topology_reviewed.py"
+TOPOLOGY_GEN = REPO / "gen_topology.py"
 
-# Grouping strategies understood by gen_topology_reviewed.py, in its own
+# Grouping strategies understood by gen_topology.py, in its own
 # preference order, with the trade-off each one makes. `by_numa` is the
 # coarsest (one group per NUMA node, memory locality preserved) and `by_core`
 # the finest.
@@ -434,7 +434,7 @@ def _read_version(cmd: list[str], index: int) -> str:
 
 
 def probe_topology(include_ht: bool = False, max_groups: int = 32) -> Detected:
-    """Ask gen_topology_reviewed.py which strategies this host can support.
+    """Ask gen_topology.py which strategies this host can support.
 
     This runs *before* any question is asked, so a broken generator (missing
     hwloc, unparsable lstopo XML, a topology it refuses) is reported as an
@@ -1095,7 +1095,7 @@ def write_config_ini(path: Path, content: str, dry_run: bool) -> bool:
 
 def generate_topology(mode: str, strategy: str, include_ht: bool,
                       dry_run: bool) -> bool:
-    """Write topology.h through gen_topology_reviewed.py for binding builds.
+    """Write topology.h through gen_topology.py for binding builds.
 
     The strategy was already validated by probe_topology(), so a failure here is
     a real error (permissions, a concurrent edit, hwloc disappearing) rather

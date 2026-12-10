@@ -249,9 +249,9 @@ hdr "3b. topology.h and the grouping strategy"
 D6="$WORK/topo"; mkcopy "$D6"; cd "$D6"
 
 # The generator offers its strategies without writing a header.
-LIST=$(python3 gen_topology_reviewed.py --list 2>/dev/null)
+LIST=$(python3 gen_topology.py --list 2>/dev/null)
 if echo "$LIST" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("available") else 1)' 2>/dev/null; then
-  ok "gen_topology_reviewed.py --list reports available strategies"
+  ok "gen_topology.py --list reports available strategies"
 else
   no "generator --list produced no usable JSON" "$(echo "$LIST" | head -3)"
 fi
@@ -261,7 +261,7 @@ echo "$LIST" | grep -q '"strategy"' && ok "strategies listed with names" || no "
 # commas (e.g. "0x1,,,,0x1").  Those words must be skipped, not rejected.
 cat > "$WORK/topo_cpuset_check.py" <<'PY'
 import importlib.util
-spec = importlib.util.spec_from_file_location("g", "gen_topology_reviewed.py")
+spec = importlib.util.spec_from_file_location("g", "gen_topology.py")
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
 
 assert g.parse_cpuset("0xffffffff,0xffffffff,,,0xffffffff,0xffffffff") == \
@@ -284,7 +284,7 @@ else
 fi
 
 # A strategy the generator rejects is refused here, not at compile time.
-if python3 gen_topology_reviewed.py by_numa --output /tmp/lt_numa.h >/dev/null 2>&1; then
+if python3 gen_topology.py by_numa --output /tmp/lt_numa.h >/dev/null 2>&1; then
   ok "an explicit strategy generates a header"
   grep -q 'Strategy: by_numa' /tmp/lt_numa.h && ok "header records the chosen strategy" \
     || no "header does not record the strategy"
@@ -345,7 +345,7 @@ mk.TOPOLOGY_GEN = tmp / "nope.py"
 assert mk.probe_topology().ok is False, "missing generator reported ok"
 
 # And a working generator must still be accepted (regression guard).
-mk.TOPOLOGY_GEN = pathlib.Path.cwd() / "gen_topology_reviewed.py"
+mk.TOPOLOGY_GEN = pathlib.Path.cwd() / "gen_topology.py"
 ok = mk.probe_topology()
 assert ok.ok is True, f"working generator rejected: {ok.error}"
 print("ok")

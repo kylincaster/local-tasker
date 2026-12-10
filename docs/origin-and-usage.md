@@ -177,7 +177,11 @@ Rules, enforced at startup:
 `config.ini` is gitignored because it names real system users;
 `config.ini.example` is the tracked template — generate a real one with
 `./make.py` or copy the example. Reload user sections at runtime with
-`local-tasker -X` (root only; the reload allows adding new users).
+`local-tasker -X` (root only; user sections may be reordered, added or edited,
+but not removed; global settings stay unchanged). The same reload is available
+directly on the hub as `local-taskerhub -X` / `--refresh-config`, and
+`local-taskerhub -k` / `--shutdown` stops a running server. Both hub actions
+are root-only and do not start a daemon when there is none.
 
 What remains of the environment variables is client-side or crash-handling
 only:

@@ -19,6 +19,19 @@ All notable changes to LocalTasker.
   directory/file detection (`config_logfile_path_is_dir`, global `logdir`).
   Their protocol enum slots stay reserved so message numbering is unchanged.
 
+### Added — hub control: `-k/--shutdown`, `-X/--refresh-config`
+
+- `local-taskerhub -k` / `--shutdown` asks the running server to exit.
+- `local-taskerhub -X` / `--refresh-config` re-reads the config file's user
+  sections directly, without going through the client binary. Both actions are
+  root-only and never start a daemon when none is running.
+- Runtime refresh (`local-tasker -X` or `local-taskerhub -X`) now actually
+  re-reads `config.ini` instead of rebuilding from stale in-memory values. User
+  sections may be reordered, added or edited (slots / max_wall_time), and a
+  configured user may not be removed. Global settings are fixed at startup and
+  are never changed by a refresh. A malformed edited file is reported to the
+  caller and leaves the running server's state untouched (non-fatal reload).
+
 ### Added — lightweight resource monitoring (`-i`)
 
 - `local-tasker -i [id]` now also reports whole-job resource usage in a compact

@@ -850,6 +850,10 @@ int main(int argc, char **argv) {
   }
 
   switch (command_line.request) {
+  /* Reserved slots from the removed logdir commands; never dispatched. */
+  case c_RESERVED_LOGDIR_GET:
+  case c_RESERVED_LOGDIR_SET:
+    break;
   case c_REFRESH_USER:
     if (client_uid == 0) {
       c_refresh_user();

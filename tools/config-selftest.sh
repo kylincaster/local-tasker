@@ -250,6 +250,102 @@ startcfg c.ini out3.txt
 grep -q 'must name a file, not a directory' out3.txt \
   && ok "LT_LOGFILE_PATH rejects a directory" || bad "directory was accepted"
 
+hdr "runtime user reload"
+# Verify the config module directly: reorder/add/edit user sections, keep
+# globals fixed, reject removal and malformed files without killing the server.
+cat > reload_test.c <<'C'
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "config.h"
+
+static void write_cfg(const char *path, const char *body) {
+  FILE *f = fopen(path, "w");
+  assert(f != NULL);
+  fputs(body, f);
+  fclose(f);
+}
+
+static void write_glob(const char *path, const char *head, const char *body) {
+  char buf[2048];
+  snprintf(buf, sizeof(buf), "%s%s", head, body);
+  write_cfg(path, buf);
+}
+
+int main(int argc, char **argv) {
+  char path[512];
+  char err[512];
+  const struct UserLimit *u;
+  int i, bin_at = -1, root_at = -1;
+
+  assert(argc == 2);
+  assert(mkdir(argv[1], 0755) == 0 || access(argv[1], F_OK) == 0);
+  snprintf(path, sizeof(path), "%s/config.ini", argv[1]);
+  const char *glob = "[global]\n"
+    "LT_SLOTS = 16\n"
+    "LT_MAX_WALL_TIME = 604800\n"
+    "LT_FIRST_JOBID = 1000\n"
+    "LT_LOGFILE_PATH = ./lt_log.txt\n"
+    "LT_SQLITE_PATH = ./db.sqlite\n"
+    "LT_MAXFINISHED = 1000\n"
+    "LT_MAXCONN = 128\n\n";
+
+  write_glob(path, glob,
+    "[user:root]\nslots = 10\n"
+    "[user:daemon]\nslots = 2\n"
+    "[user:bin]\nslots = 3\n");
+  assert(config_load(path) == 0);
+  assert(config_global()->slots == 16);
+
+  /* Reordered, edited, new user, and a changed GLOBAL value (must be ignored). */
+  write_glob(path, glob,
+    "[user:bin]\nslots = 7\n"
+    "[user:root]\nslots = 10\n"
+    "[user:sys]\nslots = 1\n"
+    "[user:daemon]\nslots = 5\n");
+  assert(config_reload_users(err, sizeof(err)) == 0);
+  assert(config_global()->slots == 16);
+  assert(config_user_limit("daemon")->slots == 5);
+  assert(config_user_limit("bin")->slots == 7);
+  assert(config_user_limit("sys") != NULL);
+  for (i = 0; i < config_user_limit_count(); i++) {
+    u = config_user_limit_at(i);
+    if (!strcmp(u->name, "bin")) bin_at = i;
+    if (!strcmp(u->name, "root")) root_at = i;
+  }
+  assert(bin_at >= 0 && root_at >= 0 && bin_at < root_at);
+
+  /* Removing a configured user is rejected with unchanged state. */
+  write_glob(path, glob,
+    "[user:root]\nslots = 10\n"
+    "[user:daemon]\nslots = 5\n"
+    "[user:bin]\nslots = 7\n");
+  assert(config_reload_users(err, sizeof(err)) != 0);
+  assert(strstr(err, "sys") != NULL);
+  assert(config_user_limit("sys") != NULL);
+  assert(config_global()->slots == 16);
+
+  /* Malformed file is reported, not fatal; nothing changes. */
+  write_glob(path, glob, "BOGUS_KEY = 1\n\n[user:root]\nslots = 10\n");
+  assert(config_reload_users(err, sizeof(err)) != 0);
+  assert(err[0] != '\0');
+  assert(config_user_limit("sys") != NULL);
+  assert(config_global()->slots == 16);
+  puts("ok");
+  return 0;
+}
+C
+if cc -std=gnu11 -I"$REPO/src" -I"$REPO" reload_test.c "$REPO/obj-debug/config.o" \
+     -o reload_test 2>reload_compile.log && [ "$(./reload_test "$W/reload")" = "ok" ]; then
+  ok "reload: reorder/add/edit applied, globals fixed, removal/malformed rejected"
+else
+  bad "runtime user reload harness failed"
+  cat reload_compile.log
+fi
+
 hdr "result"
 echo "  pass=$PASS fail=$FAIL"
 cd /; rm -rf "$W"

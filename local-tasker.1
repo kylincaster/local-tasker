@@ -73,7 +73,12 @@ Tail the last 10 lines of job output.
 Cat the complete job output.
 .TP
 \fB\-X\fR
-Refresh the user configuration file (root only).
+Refresh the user configuration file (root only). User sections may be
+reordered, added or edited; removing a configured user is rejected, and global
+settings keep their startup values. The same action is available directly as
+\fBlocal-taskerhub \-X\fR / \fB\-\-refresh\-config\fR; \fBlocal-taskerhub \-k\fR /
+\fB\-\-shutdown\fR stops a running server. Both hub actions are root only and
+never start a daemon when none is running.
 .TP
 \fB\-q\fR
 Show the last enqueued job ID.
@@ -307,8 +312,10 @@ slots = 4
 A user value never exceeds the corresponding \fB[global]\fR cap. Omitted keys
 are inherited from \fB[user:root]\fR, and users with no section inherit all of
 it. The configuration can be refreshed at runtime with
-\fBlocal-tasker \-X\fP (root only); refresh only allows adding users, not
-removing or shrinking them.
+\fBlocal-tasker \-X\fP (root only), or directly with
+\fBlocal-taskerhub \-X\fP / \fB\-\-refresh\-config\fP. User sections may be
+reordered, added or edited, but no configured user may be removed; global
+settings are never changed by a refresh.
 .SH FILES
 .TP
 \fB/tmp/socket\-lt.root\fR

@@ -153,7 +153,7 @@ Rules, all enforced at startup:
 - Relative paths resolve against the config file's directory.
 - Usernames are resolved to UIDs via `getpwnam()`, so no UIDs appear in the file.
 
-The effective configuration is printed at startup, so runs are reproducible and assertable. `local-tasker -X` (root only) reloads user sections at runtime; reload can add users but cannot remove existing ones or change their slots.
+The effective configuration is printed at startup, so runs are reproducible and assertable. `local-tasker -X` (root only) re-reads `config.ini` at runtime: user sections may be reordered, added or edited, but no configured user may be removed, and global settings stay at their startup values. `local-taskerhub -X` / `--refresh-config` does the same directly; `local-taskerhub -k` / `--shutdown` asks the running server to exit. Both hub actions are root-only and never start a new daemon when none is running.
 
 Client-side environment variables still exist:
 
@@ -250,6 +250,8 @@ Long option actions:
 Actions:
   -A    List all users' jobs      -X    Reload user config (root)
   -K    Stop server (root)        -C    Clear finished jobs
+  Hub:  -k / --shutdown           stop the running server (root)
+        -X / --refresh-config     reload user sections (root)
   -l    List jobs (default)       -S [n] Get/set max slots (root)
   -t/-c/-p/-o/-i/-s [id]          Tail / full output / PID / output path / info+resources / state
   -r/-w/-k [id]                   Remove / wait / SIGTERM

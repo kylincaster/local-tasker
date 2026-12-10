@@ -209,6 +209,7 @@ int term_width = 80;
 
 void default_command_line(void) {
   command_line.request = c_LIST;
+  command_line.hub_action = HUB_NONE;
   command_line.need_server = 0;
   command_line.store_output = 1;
   command_line.should_go_background = 1;

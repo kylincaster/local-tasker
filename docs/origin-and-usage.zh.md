@@ -157,7 +157,7 @@ slots = 8                  # max_wall_time 继承 [user:root]
 
 `config.ini` 被 gitignore，因为它写着真实的系统用户名；仓库里带的是模板
 `config.ini.example`——真实配置用 `./make.py` 生成，或直接复制模板。改完
-用户小节后，用 `local-tasker -X` 在运行时重载（仅 root；重载只允许新增用户）。
+用户小节后，用 `local-tasker -X` 在运行时重载（仅 root；用户段可调整顺序、新增或修改，但不能删除，全局设置不变）。同样的重载可以直接用 `local-taskerhub -X` / `--refresh-config` 完成；`local-taskerhub -k` / `--shutdown` 则关闭正在运行的服务器。这两个 hub 操作都仅限 root，服务器未运行时也不会启动新进程。
 
 还认的环境变量只剩客户端和崩溃处理在用：
 

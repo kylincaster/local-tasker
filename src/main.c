@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include "defaults.h"
@@ -15,6 +16,8 @@
 #include "version.h"
 #include "signals.h"
 #include "server_start.h"
+#include "sockpath.h"
+#include "user.h"
 #include "error.h"
 #include "config.h"
 
@@ -49,6 +52,8 @@ static void print_help(const char *cmd) {
   printf("  --start-service Start the server as a system service\n");
   printf("  --no-bind       Disable CPU binding\n");
   printf("  --no-bind-defrag Disable CPU defrag\n");
+  printf("  -k, --shutdown  Ask the running server to shut down (root only)\n");
+  printf("  -X, --refresh-config  Reload user sections of config.ini (root only)\n");
   printf("  -V              Show version\n");
   printf("  -h, --help      Show this help\n");
 }
@@ -58,6 +63,8 @@ static struct option longOptions[] = {{"daemon", no_argument, NULL, 0},
                                       {"start-service", no_argument, NULL, 0},
                                       {"no-bind", no_argument, NULL, 0},
                                       {"no-bind-defrag", no_argument, NULL, 0},
+                                      {"shutdown", no_argument, NULL, 'k'},
+                                      {"refresh-config", no_argument, NULL, 'X'},
                                       {"config", required_argument, NULL, 'C'},
                                       {"help", no_argument, NULL, 'h'},
                                       {NULL, 0, NULL, 0}};
@@ -67,7 +74,7 @@ static void parse_server_opts(int argc, char **argv) {
   int optionIdx = 0;
 
   while (1) {
-    c = getopt_long(argc, argv, ":VhC:", longOptions, &optionIdx);
+    c = getopt_long(argc, argv, ":VhC:kX", longOptions, &optionIdx);
 
     if (c == -1)
       break;
@@ -91,6 +98,12 @@ static void parse_server_opts(int argc, char **argv) {
     case 'C':
       command_line.config_path = optarg;
       break;
+    case 'k':
+      command_line.hub_action = HUB_SHUTDOWN;
+      break;
+    case 'X':
+      command_line.hub_action = HUB_REFRESH;
+      break;
     case 'V':
       print_version();
       exit(0);
@@ -112,11 +125,59 @@ static void parse_server_opts(int argc, char **argv) {
   }
 }
 
+/* Talk to an already running server; never start a daemon for these actions. */
+static void hub_control_action(void) {
+  struct Msg m = default_msg();
+  int res;
+  char *line;
+
+  server_socket = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (server_socket == -1)
+    error("getting the server socket");
+  create_socket_path(&socket_path);
+  if (try_connect(server_socket) != 0)
+    error("Server not running. Start it with 'local-taskerhub --daemon'.");
+
+  if (getuid() != root_UID) {
+    printf("Only the root can %s the local-tasker server\n",
+           command_line.hub_action == HUB_SHUTDOWN ? "shutdown" : "refresh config of");
+    close(server_socket);
+    return;
+  }
+
+  if (command_line.hub_action == HUB_SHUTDOWN) {
+    m.type = KILL_SERVER;
+    send_msg(server_socket, &m);
+    printf("Shutdown request sent.\n");
+    close(server_socket);
+    return;
+  }
+
+  m.type = REFRESH_USERS;
+  send_msg(server_socket, &m);
+  res = recv_msg(server_socket, &m);
+  if (res == (int)sizeof(m) && m.type == LIST_LINE && m.u.size > 0) {
+    line = malloc((size_t)m.u.size);
+    if (line != NULL) {
+      if (recv_bytes(server_socket, line, m.u.size) == m.u.size)
+        printf("%s", line);
+      free(line);
+    }
+  } else {
+    printf("Refresh request sent.\n");
+  }
+  close(server_socket);
+}
+
 int main(int argc, char **argv) {
   init_version();
   process_type = SERVER; /* early: startup errors also go to $LT_SOCKET.error */
   default_command_line();
   parse_server_opts(argc, argv);
+  if (command_line.hub_action != HUB_NONE) {
+    hub_control_action();
+    return 0;
+  }
   /* Configuration must be loaded and validated before anything reads a limit
    * or builds the user table. Any problem here aborts with a clear message. */
   config_load(command_line.config_path);

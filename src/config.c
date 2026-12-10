@@ -32,6 +32,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,7 +54,24 @@ static int user_limit_cap;
 static char *config_dir;          /* directory of the loaded config file */
 static char config_path_used[PATH_MAX];
 
+/* Runtime user reload parses the same file again. A malformed edited file must
+ * not kill the running server: config_fatal() longjmps back to the reload and
+ * the old state is restored. */
+static jmp_buf reload_jmp;
+static int reload_active;
+static char reload_error[1024];
+/* File currently being parsed, so a longjmp out of config_fatal() can close it
+ * instead of leaking a descriptor on every failed refresh. */
+static FILE *parse_fp;
+
 static const char *config_fatal(const char *fmt, ...);
+
+static void close_parse_file(void) {
+  if (parse_fp != NULL) {
+    fclose(parse_fp);
+    parse_fp = NULL;
+  }
+}
 
 /* ---- small helpers ---------------------------------------------------- */
 
@@ -295,8 +313,10 @@ static int parse_file(const char *path) {
   enum { SEC_NONE, SEC_GLOBAL, SEC_USER } sect = SEC_NONE;
   char cur_user[USER_LIMIT_NAME_MAX] = "";
 
+  parse_fp = NULL;
   fp = fopen(path, "r");
   if (fp == NULL) return -1;
+  parse_fp = fp;
 
   while (fgets(line, sizeof(line), fp) != NULL) {
     char *s;
@@ -306,7 +326,7 @@ static int parse_file(const char *path) {
 
     lineno++;
     if (strchr(line, '\n') == NULL && !feof(fp)) {
-      fclose(fp);
+      close_parse_file();
       config_fatal("%s:%d: line too long", path, lineno);
     }
     s = trim(line);
@@ -316,13 +336,13 @@ static int parse_file(const char *path) {
       char *close = strchr(s, ']');
       char *name;
       if (close == NULL) {
-        fclose(fp);
+        close_parse_file();
         config_fatal("%s:%d: section header missing ']'", path, lineno);
       }
       *close = '\0';
       name = trim(s + 1);
       if (*name == '\0') {
-        fclose(fp);
+        close_parse_file();
         config_fatal("%s:%d: empty section name", path, lineno);
       }
       if (strcmp(name, "global") == 0) {
@@ -336,7 +356,7 @@ static int parse_file(const char *path) {
         if (strcmp(cur_user, "root") == 0) seen_user_root = 1;
         limit_for(cur_user, 1);
       } else {
-        fclose(fp);
+        close_parse_file();
         config_fatal("%s:%d: unknown section '[%s]' (expected [global] or "
                      "[user:NAME])", path, lineno, name);
       }
@@ -345,7 +365,7 @@ static int parse_file(const char *path) {
 
     eq = strchr(s, '=');
     if (eq == NULL) {
-      fclose(fp);
+      close_parse_file();
       config_fatal("%s:%d: expected 'key = value', got '%s'", path, lineno, s);
     }
     *eq = '\0';
@@ -366,16 +386,16 @@ static int parse_file(const char *path) {
       }
     }
     if (*key == '\0') {
-      fclose(fp);
+      close_parse_file();
       config_fatal("%s:%d: empty key", path, lineno);
     }
 
     if (sect == SEC_NONE) {
-      fclose(fp);
+      close_parse_file();
       config_fatal("%s:%d: key '%s' appears before any section", path, lineno, key);
     } else if (sect == SEC_GLOBAL) {
       if (!is_global_key(key)) {
-        fclose(fp);
+        close_parse_file();
         config_fatal("%s:%d: unknown key '%s' in [global]", path, lineno, key);
       }
       set_global(key, val, lineno, path);
@@ -385,7 +405,7 @@ static int parse_file(const char *path) {
     }
   }
 
-  fclose(fp);
+  close_parse_file();
   return 0;
 }
 
@@ -518,6 +538,73 @@ int config_load(const char *explicit_path) {
   return 0;
 }
 
+/* Re-read config.ini for user sections only. Global settings stay at their
+ * startup values: the file is parsed with fresh user state, then the old g is
+ * put back before validation so the new limits are clamped by the old caps.
+ * Users may be reordered, added or edited; removing a configured user is a
+ * hard error and leaves every piece of state untouched. */
+int config_reload_users(char *errbuf, size_t errsz) {
+  struct LtGlobalConfig saved_g = g;
+  struct UserLimit saved_root = root_limit;
+  struct UserLimit *saved_limits = user_limits;
+  int saved_count = user_limit_count;
+  int saved_cap = user_limit_cap;
+  int saved_seen[8];
+  int saved_seen_root = seen_user_root;
+  int i;
+
+  if (errbuf != NULL && errsz > 0) errbuf[0] = '\0';
+  reload_error[0] = '\0';
+  memcpy(saved_seen, seen_global, sizeof(saved_seen));
+
+  /* Parse into fresh user state. config_dir / config_path_used stay as they
+   * were at startup so relative paths keep resolving the same way. */
+  memset(&g, 0, sizeof(g));
+  g.rss_interval = DEFAULT_RSS_INTERVAL;
+  memset(seen_global, 0, sizeof(seen_global));
+  seen_user_root = 0;
+  user_limits = NULL;
+  user_limit_count = 0;
+  user_limit_cap = 0;
+
+  reload_active = 1;
+  if (setjmp(reload_jmp) == 0) {
+    if (parse_file(config_path_used) != 0) {
+      snprintf(reload_error, sizeof(reload_error),
+               "cannot read config file '%s'", config_path_used);
+      longjmp(reload_jmp, 1);
+    }
+    g = saved_g; /* global settings are fixed for the life of the server */
+    finish_and_validate(config_path_used);
+
+    for (i = 0; i < saved_count; i++) {
+      if (config_user_limit(saved_limits[i].name) == NULL) {
+        snprintf(reload_error, sizeof(reload_error),
+                 "would remove user '%s'", saved_limits[i].name);
+        longjmp(reload_jmp, 1);
+      }
+    }
+    reload_active = 0;
+    free(saved_limits);
+    return 0;
+  }
+  reload_active = 0;
+
+  /* Failure: put back the exact state that was live before the reload. */
+  g = saved_g;
+  root_limit = saved_root;
+  free(user_limits);
+  user_limits = saved_limits;
+  user_limit_count = saved_count;
+  user_limit_cap = saved_cap;
+  memcpy(seen_global, saved_seen, sizeof(saved_seen));
+  seen_user_root = saved_seen_root;
+  if (errbuf != NULL && errsz > 0)
+    snprintf(errbuf, errsz, "%s",
+             reload_error[0] ? reload_error : "config reload failed");
+  return -1;
+}
+
 const struct LtGlobalConfig *config_global(void) { return &g; }
 const struct UserLimit *config_root_limit(void) { return &root_limit; }
 
@@ -574,6 +661,11 @@ static const char *config_fatal(const char *fmt, ...) {
   vsnprintf(msg, sizeof(msg), fmt, ap);
   va_end(ap);
 
+  if (reload_active) {
+    close_parse_file();
+    snprintf(reload_error, sizeof(reload_error), "%s", msg);
+    longjmp(reload_jmp, 1);
+  }
   fprintf(stderr, "Error: config: %s\n", msg);
   fflush(stderr);
   exit(EXIT_FAILURE);

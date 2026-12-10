@@ -62,8 +62,13 @@ enum Request {
   c_FIND_PID
 };
 
+/* Actions local-taskerhub can perform against an already running server
+ * without starting a daemon of its own. */
+enum HubAction { HUB_NONE, HUB_SHUTDOWN, HUB_REFRESH };
+
 struct CommandLine {
   enum Request request;
+  enum HubAction hub_action;
   int need_server;
   int store_output;
   int should_go_background;

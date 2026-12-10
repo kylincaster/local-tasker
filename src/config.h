@@ -41,6 +41,11 @@ struct UserLimit {
  * "config.ini next to the executable". Exits with a message on any error. */
 int config_load(const char *explicit_path);
 
+/* Re-read the loaded config file's user sections at runtime. Global settings
+ * are never changed. Returns 0 on success; on failure errbuf gets a reason and
+ * all previous state is kept. Removing a configured user is rejected. */
+int config_reload_users(char *errbuf, size_t errsz);
+
 const struct LtGlobalConfig *config_global(void);
 
 /* [user:root]: its own limits and the template for unlisted users. */

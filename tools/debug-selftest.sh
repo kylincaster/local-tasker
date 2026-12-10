@@ -156,6 +156,21 @@ $C -k "$pid" >/dev/null 2>&1
 out=$($C --add-wtime "$lid" 1h 2>&1)
 echo "$out" | grep -qi 'root' && ok "--add-wtime refused (root only)" || bad "--add-wtime not refused: $out"
 
+# ---------------------------------------------------------------- hub controls
+hdr "hub -k / -X options"
+$H --help 2>&1 | grep -q -- '--shutdown' && ok "hub help lists --shutdown" \
+  || bad "hub help missing --shutdown"
+$H --help 2>&1 | grep -q -- '--refresh-config' && ok "hub help lists --refresh-config" \
+  || bad "hub help missing --refresh-config"
+out=$($H -k 2>&1)
+echo "$out" | grep -qi 'only the root' && ok "hub -k refused for non-root" \
+  || bad "hub -k did not refuse: $out"
+out=$($H -X 2>&1)
+echo "$out" | grep -qi 'only the root' && ok "hub -X refused for non-root" \
+  || bad "hub -X did not refuse: $out"
+$C -l >/dev/null 2>&1 && ok "server survives non-root hub controls" \
+  || bad "hub controls killed the server"
+
 # ---------------------------------------------------------------- integrity
 hdr "integrity"
 sleep 1

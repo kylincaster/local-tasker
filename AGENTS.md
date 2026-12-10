@@ -606,6 +606,22 @@ Loading rules, all enforced in `src/config.c`:
 The effective configuration is dumped at startup (`config_dump`) so a run is
 reproducible and assertable.
 
+**Runtime refresh and hub control** — `local-tasker -X` sends `REFRESH_USERS`
+to the running server. `local-taskerhub -X` / `--refresh-config` sends the same
+message directly, and `local-taskerhub -k` / `--shutdown` sends `KILL_SERVER`.
+All three require root; none of them starts a new daemon when no server is
+listening (`hub_control_action()` in `src/main.c` only calls `try_connect()`,
+never `ensure_server_up()`). The server handler `s_refresh_users()`
+(`src/server_user.c`) calls `config_reload_users()` (`src/config.c`), which
+re-parses the same config file into fresh user state and then restores the old
+global `g` before validation. User sections may be reordered, added or edited
+(slots / max_wall_time); removing a configured user is rejected. Parse errors
+are non-fatal during reload: `config_fatal()` longjmps back and the previous
+state is fully restored. `read_user_file()` only adds/updates `users_vec`, so
+the live user table never shrinks. `tools/config-selftest.sh` has a linked
+harness for these semantics; `tools/debug-selftest.sh` checks the hub options
+degrade safely for non-root.
+
 **Environment variables** are deliberately not consulted for server settings.
 What remains is client-side or crash-handling only: `LT_SOCKET`,
 `LT_SERVER_BIN`, `LT_SERVICE_NAME`, `LT_SAVELIST`, `LT_ONFINISH`, `LT_ENV`,

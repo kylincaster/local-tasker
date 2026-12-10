@@ -257,6 +257,32 @@ else
 fi
 echo "$LIST" | grep -q '"strategy"' && ok "strategies listed with names" || no "no strategy names in --list"
 
+# Sparse hwloc bitmaps write a zero 32-bit word as an empty field between
+# commas (e.g. "0x1,,,,0x1").  Those words must be skipped, not rejected.
+cat > "$WORK/topo_cpuset_check.py" <<'PY'
+import importlib.util
+spec = importlib.util.spec_from_file_location("g", "gen_topology_reviewed.py")
+g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
+
+assert g.parse_cpuset("0xffffffff,0xffffffff,,,0xffffffff,0xffffffff") == \
+    list(range(0, 64)) + list(range(128, 192))
+assert g.parse_cpuset("0x00000001,,,,0x0") == [128]
+assert g.parse_cpuset("0x000000ff,,,,0x000000ff") == \
+    list(range(0, 8)) + list(range(128, 136))
+try:  # genuinely malformed input must still be reported
+    g.parse_cpuset("0xzz")
+except g.TopologyError:
+    pass
+else:
+    raise AssertionError("invalid hex was accepted")
+print("ok")
+PY
+if python3 "$WORK/topo_cpuset_check.py" 2>&1 | grep -q '^ok$'; then
+  ok "sparse hwloc bitmaps (empty words) parse correctly"
+else
+  no "sparse hwloc bitmap parsing wrong" "$(python3 "$WORK/topo_cpuset_check.py" 2>&1 | tail -4)"
+fi
+
 # A strategy the generator rejects is refused here, not at compile time.
 if python3 gen_topology_reviewed.py by_numa --output /tmp/lt_numa.h >/dev/null 2>&1; then
   ok "an explicit strategy generates a header"

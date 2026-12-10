@@ -54,13 +54,14 @@ def parse_cpuset(value: str | None) -> list[int]:
     chunks = s.split(",")
     cpus: set[int] = set()
     try:
-        # hwloc's bitmap textual representation uses comma-separated groups;
-        # the rightmost group contains the least-significant bits.
+        # hwloc's bitmap textual representation is a comma-separated list of
+        # 32-bit hexadecimal words, most significant first; the rightmost word
+        # holds the least-significant bits.  A zero word is emitted as an
+        # empty field (e.g. "0x1,,,,0x1"), so an empty chunk means "32 zero
+        # bits" and still advances the bit offset.
         for chunk_index, chunk in enumerate(reversed(chunks)):
             chunk = chunk.strip()
-            if not chunk:
-                raise ValueError("empty bitmap chunk")
-            bits = int(chunk, 16)
+            bits = int(chunk, 16) if chunk else 0
             base = chunk_index * 32
             for bit in range(bits.bit_length()):
                 if bits & (1 << bit):

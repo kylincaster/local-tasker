@@ -4,7 +4,7 @@
 
     Please find the license in the provided COPYING file.
 
-    Server-side environment and logdir functions.
+    Server-side environment functions.
 */
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,17 +22,6 @@
  * itself. Keeping the list here is what makes --setenv reach the job. */
 static char **job_env_names = NULL;
 static int job_env_count = 0;
-
-void s_get_logdir(int s) {
-  send_list_line(s, logdir);
-}
-
-void s_set_logdir(const char *path) {
-  char *newdir = realloc(logdir, strlen(path) + 1);
-  if (newdir == NULL) return;
-  logdir = newdir;
-  strcpy(logdir, path);
-}
 
 static int env_name_index(const char *name) {
   int i;

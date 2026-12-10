@@ -566,7 +566,7 @@ All **server** configuration lives in `config.ini`, loaded by `config_load()`
 LT_SLOTS = 16              # system-wide concurrent slots
 LT_MAX_WALL_TIME = 604800  # job wall-time cap (s); auto-pause/requeue on expiry
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs   # directory, or a file path (parent dir is the logdir)
+LT_LOGFILE_PATH = ./lt_log.txt   # per-job audit log FILE (one line per started job)
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 1000
@@ -595,9 +595,13 @@ Loading rules, all enforced in `src/config.c`:
 - Unknown sections/keys, `key` without `=`, and non-positive integers are fatal.
 - Relative paths resolve against the **config file's** directory (absolutised
   with `realpath`), because `server_main()` chdirs to the socket directory.
-- `LT_LOGFILE_PATH` is a directory when it exists as one, or when it has no
-  extension; otherwise it is a log file and its parent becomes `logdir`
-  (`config_logfile_path_is_dir`, `initialize_log_dir` in `src/server.c`).
+- `LT_LOGFILE_PATH` must name a **file**, never a directory: `write_logfile()`
+  (`src/user.c`) appends one line per started job. `config_load()` rejects an
+  existing directory (and a trailing `/`), and `initialize_log_dir()`
+  (`src/server.c`) only creates the file's parent directory. The legacy
+  `--get-logdir` / `--set-logdir` commands and the directory/file detection were
+  removed; their protocol enum slots stay reserved so message numbering is
+  stable.
 
 The effective configuration is dumped at startup (`config_dump`) so a run is
 reproducible and assertable.

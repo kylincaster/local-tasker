@@ -138,8 +138,6 @@ static struct option longOptions[] = {
     {"serialize", required_argument, NULL, 'M'},
     {"last-queue-id", no_argument, NULL, 'q'},
     {"full-cmd", required_argument, NULL, 'F'},
-    {"get-logdir", no_argument, NULL, 0},
-    {"set-logdir", required_argument, NULL, 0},
     {"getenv", required_argument, NULL, 0},
     {"setenv", required_argument, NULL, 0},
     {"unsetenv", required_argument, NULL, 0},
@@ -182,9 +180,7 @@ void parse_opts(int argc, char **argv) {
 
     switch (c) {
     case 0:
-      if (strcmp(longOptions[optionIdx].name, "get-logdir") == 0) {
-        command_line.request = c_GET_LOGDIR;
-      } else if (strcmp(longOptions[optionIdx].name, "daemon") == 0) {
+      if (strcmp(longOptions[optionIdx].name, "daemon") == 0) {
         command_line.request = c_DAEMON;
       } else if (strcmp(longOptions[optionIdx].name, "only-daemon") == 0) {
         command_line.request = c_ONLY_DAEMON;
@@ -194,9 +190,6 @@ void parse_opts(int argc, char **argv) {
       } else if (strcmp(longOptions[optionIdx].name, "check-daemon") == 0) {
         command_line.request = c_CHECK_DAEMON;
         command_line.need_server = 0;
-      } else if (strcmp(longOptions[optionIdx].name, "set-logdir") == 0) {
-        command_line.request = c_SET_LOGDIR;
-        command_line.label = optarg; /* reuse this variable */
       } else if (strcmp(longOptions[optionIdx].name, "help") == 0) {
         command_line.request = c_SHOW_HELP;
       } else if (strcmp(longOptions[optionIdx].name, "get-label") == 0) {
@@ -629,8 +622,6 @@ static void print_help(const char *cmd) {
   printf("  --check-daemon              Verify daemon status\n");
   printf("  --count-running, -R         Count running jobs\n");
   printf("  --last-queue-id, -q         Show last added job ID\n");
-  printf("  --get-logdir                Display log directory path\n");
-  printf("  --set-logdir [path]         Configure log directory\n");
   printf("  --serialize, -M [fmt]       Export job list (default/json/tab)\n");
   printf("                              Use -M json -J <id> for single job JSON\n");
   printf("  --tmp                       Store logs in tmp folder\n");
@@ -1089,12 +1080,6 @@ int main(int argc, char **argv) {
       error("The command %i needs the server", command_line.request);
     /* This will also print the state into stdout */
     c_get_state();
-    break;
-  case c_GET_LOGDIR:
-    c_get_logdir();
-    break;
-  case c_SET_LOGDIR:
-    c_set_logdir();
     break;
   case c_GET_ENV:
     if (!command_line.need_server)

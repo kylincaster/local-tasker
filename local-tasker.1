@@ -167,12 +167,6 @@ Specify a job ID for use with other options.
 \fB\-\-serialize\fR | \fB\-M\fR <\fIfmt\fR>
 Export job list in default, json, or tab format.
 .TP
-\fB\-\-get-logdir\fR
-Show the server's log directory path.
-.TP
-\fB\-\-set-logdir\fR <\fIpath\fR>
-Set the server's log directory.
-.TP
 \fB\-\-getenv\fR <\fIvar\fR>
 Get a server environment variable. Exits non-zero when the variable is not
 set on the server.
@@ -268,7 +262,7 @@ Environment variables are not consulted for these settings.
 LT_SLOTS = 16
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs
+LT_LOGFILE_PATH = ./lt_log.txt
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128

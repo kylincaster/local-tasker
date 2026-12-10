@@ -62,7 +62,7 @@ cat > "$RUNDIR/config.ini" <<'CFG'
 LT_SLOTS = 32
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs
+LT_LOGFILE_PATH = ./lt_log.txt
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
@@ -90,6 +90,9 @@ for i in $(seq 1 40); do
   [ "$st" = '"state":"finished"' ] && break; sleep 0.25
 done
 [ "$st" = '"state":"finished"' ] && ok "job finished" || bad "job stuck ($st)"
+# The default LT_LOGFILE_PATH is a file; one line must be appended per job start.
+[ -f "$RUNDIR/lt_log.txt" ] && grep -q "^\[$jid\] " "$RUNDIR/lt_log.txt" \
+  && ok "job start appended to lt_log.txt" || bad "audit log missing job $jid"
 out=$($C -o "$jid" 2>/dev/null)
 [ -f "$out" ] && grep -qx 'hello-out' "$out" && ok "stdout captured" || bad "stdout wrong"
 grep -qx 'hello-err' "$out" && ok "stderr merged by default" || bad "stderr not merged"

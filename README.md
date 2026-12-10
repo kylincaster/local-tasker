@@ -130,7 +130,7 @@ All **server** settings live in `config.ini`, read at startup from the directory
 LT_SLOTS = 16                    # system-wide concurrent slots
 LT_MAX_WALL_TIME = 604800        # per-job wall-time cap, seconds
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs         # directory, or a file path
+LT_LOGFILE_PATH = ./lt_log.txt   # per-job audit log FILE, one line per started job
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000            # finished jobs retained
 LT_MAXCONN = 1000
@@ -230,7 +230,6 @@ Long option actions:
   --check-daemon             Verify daemon status
   --count-running, -R        Count running jobs
   --last-queue-id, -q        Show last added job ID
-  --get-logdir / --set-logdir [path]      Log directory
   --serialize, -M [fmt]      Export list (default/json/tab); -M json -J <id> for one job
   --tmp                      Store logs in the temp directory
   --pause / --cont / --requeue [id]       Pause / resume / requeue a job

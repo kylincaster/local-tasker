@@ -63,8 +63,10 @@ enum MsgTypes {
   LAST_ID,
   KILL_ALL,
   GET_CMD,
-  GET_LOGDIR,
-  SET_LOGDIR,
+  /* Reserved: the legacy --get-logdir/--set-logdir messages are gone. Keep
+   * the numbering stable so clients and servers from the same build agree. */
+  MSG_RESERVED_LOGDIR_GET,
+  MSG_RESERVED_LOGDIR_SET,
   GET_ENV,
   SET_ENV,
   UNSET_ENV,

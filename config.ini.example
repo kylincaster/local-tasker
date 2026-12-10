@@ -23,8 +23,10 @@ LT_MAX_WALL_TIME = 604800
 # First job ID assigned on a fresh database.
 LT_FIRST_JOBID = 1000
 
-# Job log location. May be a directory (per-job logs land in it) or a file path.
-LT_LOGFILE_PATH = ./logs
+# Per-job audit log FILE: one line is appended each time a job starts.
+# Must be a file path, not a directory (the parent directory is created if
+# missing). Job stdout/stderr files are separate and go to the submit cwd.
+LT_LOGFILE_PATH = ./lt_log.txt
 
 # SQLite database holding the active queue and finished jobs.
 LT_SQLITE_PATH = ./local-tasker.db

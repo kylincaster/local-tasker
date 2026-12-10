@@ -150,7 +150,7 @@ one file, one behaviour.
 LT_SLOTS = 16              # system-wide concurrent slots
 LT_MAX_WALL_TIME = 604800  # wall-time cap per job, seconds (604800 = 7 days)
 LT_FIRST_JOBID = 1000      # first job ID on a fresh database
-LT_LOGFILE_PATH = ./logs   # job logs: a directory, or a file (parent becomes the logdir)
+LT_LOGFILE_PATH = ./lt_log.txt   # audit log FILE: one line per started job (not a directory)
 LT_SQLITE_PATH = ./local-tasker.db   # SQLite database for the queue and finished jobs
 LT_MAXFINISHED = 1000      # how many finished jobs to keep in the list
 LT_MAXCONN = 1000          # maximum concurrent client connections

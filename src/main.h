@@ -52,8 +52,10 @@ enum Request {
   c_LAST_ID,
   c_KILL_ALL,
   c_SHOW_CMD,
-  c_GET_LOGDIR,
-  c_SET_LOGDIR,
+  /* Reserved slots: the legacy --get-logdir/--set-logdir requests were removed.
+   * Keep the numbering stable; do not reuse these values for new requests. */
+  c_RESERVED_LOGDIR_GET,
+  c_RESERVED_LOGDIR_SET,
   c_GET_ENV,
   c_SET_ENV,
   c_UNSET_ENV,
@@ -114,7 +116,6 @@ enum ProcessType { CLIENT, SERVER };
 extern struct CommandLine command_line;
 extern enum ProcessType process_type;
 extern int server_socket;
-extern char *logdir;
 extern int term_width;
 extern struct User *user_locker;
 extern time_t locker_time;

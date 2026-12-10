@@ -7,8 +7,6 @@
 #ifndef SERVER_ENV_H
 #define SERVER_ENV_H
 
-void s_get_logdir(int s);
-void s_set_logdir(const char *path);
 void s_get_env(int s, int size);
 void s_set_env(int s, int size);
 void s_unset_env(int s, int size);

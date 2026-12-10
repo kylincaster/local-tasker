@@ -136,7 +136,7 @@ cat > config.ini <<'INI'
 LT_SLOTS = 24   # tuned by hand
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs
+LT_LOGFILE_PATH = ./lt_log.txt
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 1000
@@ -153,7 +153,7 @@ spec = importlib.util.spec_from_file_location("mk", "make.py")
 mk = importlib.util.module_from_spec(spec); spec.loader.exec_module(mk)
 text = open("config.ini").read()
 glob = {"LT_SLOTS":"8","LT_MAX_WALL_TIME":"604800","LT_FIRST_JOBID":"1000",
-        "LT_LOGFILE_PATH":"./logs","LT_SQLITE_PATH":"./local-tasker.db",
+        "LT_LOGFILE_PATH":"./lt_log.txt","LT_SQLITE_PATH":"./local-tasker.db",
         "LT_MAXFINISHED":"1000","LT_MAXCONN":"1000"}
 users = {"root":{"slots":"6","max_wall_time":"604800"},"newuser":{"slots":"2"}}
 out = mk.patch_config_ini(text, glob, users)
@@ -179,7 +179,7 @@ cat > misplaced.ini <<'INI'
 LT_SLOTS = 8
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs
+LT_LOGFILE_PATH = ./lt_log.txt
 LT_SQLITE_PATH = ./db.sqlite
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 1000
@@ -196,7 +196,7 @@ text = open("misplaced.ini").read()
 glob = dict.fromkeys(mk.GLOBAL_KEYS, "1")
 glob["LT_SLOTS"] = "8"
 glob["LT_MAX_WALL_TIME"] = "604800"
-glob["LT_LOGFILE_PATH"] = "./logs"
+glob["LT_LOGFILE_PATH"] = "./lt_log.txt"
 glob["LT_SQLITE_PATH"] = "./db.sqlite"
 glob["LT_RSS_INTERVAL"] = "5"
 out = mk.patch_config_ini(text, glob, {"root": {"slots": "6"}})

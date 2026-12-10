@@ -4,6 +4,21 @@ All notable changes to LocalTasker.
 
 ## [Unreleased]
 
+### Changed — `LT_LOGFILE_PATH` is now always a file
+
+- `LT_LOGFILE_PATH` must name the per-job audit log **file**, default
+  `./lt_log.txt`. A directory (or a trailing `/`) is now rejected at config
+  load with a clear error. Previously a directory was accepted by the config
+  and then silently swallowed every job line, because `write_logfile()` opens
+  the value with `fopen(path, "a")`.
+- The per-job line is appended when a job **starts** (`RUNJOB_OK`), not when it
+  finishes: `[id] user P:<slots> <label> Pid: <pid> CMD: ... @ <timestamp>`.
+  The parent directory is created automatically. Job stdout/stderr files are
+  unrelated and still go to the submit cwd (or `--tmp`).
+- Removed the legacy `--get-logdir` / `--set-logdir` commands and the
+  directory/file detection (`config_logfile_path_is_dir`, global `logdir`).
+  Their protocol enum slots stay reserved so message numbering is unchanged.
+
 ### Added — lightweight resource monitoring (`-i`)
 
 - `local-tasker -i [id]` now also reports whole-job resource usage in a compact

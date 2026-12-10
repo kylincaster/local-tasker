@@ -579,7 +579,6 @@ int run_job(int jobid, struct Result *res) {
   int p[2];
   char path[2048];
   getcwd(path, 2048);
-  // const char *tmpdir = get_logdir();
 
   /* For the parent */
   /*program_signal(); Still not needed*/

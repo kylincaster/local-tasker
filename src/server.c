@@ -63,7 +63,6 @@
 
 enum Break { BREAK, NOBREAK, CLOSE };
 
-char *logdir;
 /* Prototypes */
 static void server_loop(int ls);
 
@@ -140,41 +139,33 @@ static void sigterm_handler(int n) {
 
 static void set_socket_model(const char *path) { chmod(path, 0777); }
 
-/* logdir is the directory holding the job log file, taken from the config.
- * LT_LOGFILE_PATH may name a file or a directory; a directory is used as-is,
- * a file contributes its parent directory. The directory is created when
- * missing so a fresh install works without manual setup. */
+/* LT_LOGFILE_PATH names the per-job audit log FILE. Create its parent
+ * directory (mkdir -p, best effort) so a fresh install works without manual
+ * setup; write_logfile() appends to the file itself when a job starts. */
 static void initialize_log_dir() {
   const struct LtGlobalConfig *cfg = config_global();
   const char *p = config_resolve_path(cfg->logfile_path);
+  char dir[1024];
   const char *slash;
-  struct stat st;
   size_t n;
 
-  logdir = malloc(1024);
-  if (logdir == NULL)
-    error("cannot allocate the log directory");
-
-  /* Resolve to an absolute path, then decide whether it names the log directory
-   * itself or the log file (in which case the logdir is its parent). */
-  if (config_logfile_path_is_dir(p, &st)) {
-    snprintf(logdir, 1024, "%s", p);
+  if (p == NULL) {
+    warning("Cannot resolve LT_LOGFILE_PATH");
+    return;
+  }
+  slash = strrchr(p, '/');
+  if (slash == NULL || slash == p) {
+    snprintf(dir, sizeof(dir), ".");
   } else {
-    slash = p != NULL ? strrchr(p, '/') : NULL;
-    if (slash != NULL && slash != p) {
-      n = (size_t)(slash - p);
-      if (n >= 1024) n = 1023;
-      memcpy(logdir, p, n);
-      logdir[n] = '\0';
-    } else {
-      snprintf(logdir, 1024, ".");
-    }
+    n = (size_t)(slash - p);
+    if (n >= sizeof(dir)) n = sizeof(dir) - 1;
+    memcpy(dir, p, n);
+    dir[n] = '\0';
   }
 
-  /* mkdir -p, best effort: an existing directory is fine. */
   {
     char tmp[1024];
-    snprintf(tmp, sizeof(tmp), "%s", logdir);
+    snprintf(tmp, sizeof(tmp), "%s", dir);
     for (char *q = tmp + 1; *q; q++) {
       if (*q != '/') continue;
       *q = '\0';
@@ -1058,25 +1049,6 @@ static enum Break client_read(int index) {
     break;
   case GET_VERSION:
     s_send_version(s);
-    break;
-  case GET_LOGDIR:
-    s_get_logdir(s);
-    break;
-  case SET_LOGDIR: {
-    char *newlogdir = malloc(m.u.size > 0 ? (size_t)m.u.size : 1);
-    if (newlogdir == NULL) {
-      warning("Cannot allocate the logdir buffer");
-    } else {
-      res = recv_bytes(s, newlogdir, m.u.size);
-      if (m.u.size > 0 && res == m.u.size)
-        s_set_logdir(newlogdir);
-      else
-        warning("Reading the logdir: short read (%i/%i)", res, m.u.size);
-      free(newlogdir);
-    }
-  }
-    close(s);
-    remove_connection(index);
     break;
   default:
     /* Command not supported */

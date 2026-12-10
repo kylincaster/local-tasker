@@ -130,7 +130,7 @@ make clean                      # 清理对象文件和所有二进制
 LT_SLOTS = 16                    # 系统级并发槽位数
 LT_MAX_WALL_TIME = 604800        # 单任务墙上时间上限（秒）
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs         # 目录，也可以是文件路径
+LT_LOGFILE_PATH = ./lt_log.txt   # 每任务审计日志文件，任务启动时追加一行（必须是文件）
 LT_SQLITE_PATH = ./local-tasker.db
 LT_MAXFINISHED = 1000            # 保留的已完成任务数
 LT_MAXCONN = 1000
@@ -230,7 +230,6 @@ usage: ./local-tasker [action] [-nfd] [-L <lab>] [-D <id>] [cmd...]
   --check-daemon             检查守护进程状态
   --count-running, -R        统计运行中的任务
   --last-queue-id, -q        显示最后入队的任务 ID
-  --get-logdir / --set-logdir [path]     查看/设置日志目录
   --serialize, -M [fmt]      导出列表（default/json/tab）；-M json -J <id> 看单个任务
   --tmp                      把日志写到临时目录
   --pause / --cont / --requeue [id]      暂停 / 恢复 / 重新排队

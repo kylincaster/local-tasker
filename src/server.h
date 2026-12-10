@@ -27,8 +27,6 @@ struct Client_conn {
 
 enum { MAXCONN = 1000 };
 
-extern char *logdir;
-
 /* server.c */
 void server_main(int notify_fd, char *_path);
 void dump_conns_struct(FILE *out);

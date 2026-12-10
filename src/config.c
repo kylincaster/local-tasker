@@ -97,26 +97,6 @@ static int parse_nonneg_int(const char *s, long long *out) {
   return 0;
 }
 
-/* Decide whether LT_LOGFILE_PATH names a directory or a file.
- *   - an existing directory is a directory
- *   - an existing regular file is a file
- *   - otherwise the trailing extension decides: "logs", "./logs", "var/log"
- *     are directories; "server.log", "x/log.txt" are files
- * Returns 1 for directory, 0 for file. */
-static int logfile_path_is_dir(const char *p, struct stat *st) {
-  const char *base;
-  const char *dot;
-
-  if (p == NULL || *p == '\0') return 1;
-  if (stat(p, st) == 0) return S_ISDIR(st->st_mode);
-
-  base = strrchr(p, '/');
-  base = base ? base + 1 : p;
-  dot = strrchr(base, '.');
-  /* No dot at all -> assume a directory ("logs", "var/log"). */
-  if (dot == NULL || dot == base) return 1;
-  return 0;
-}
 static const char *resolve_path(const char *value) {
   static char buf[PATH_MAX];
   char joined[PATH_MAX];
@@ -423,6 +403,21 @@ static void finish_and_validate(const char *path) {
   if (!seen_user_root)
     config_fatal("%s: missing required section [user:root]", path);
 
+  /* LT_LOGFILE_PATH is the per-job audit log FILE, never a directory. The old
+   * "logdir" semantics accepted a directory, but write_logfile() opens the
+   * value with fopen(..., "a"), so every job line was silently dropped. */
+  {
+    const char *logfile = config_resolve_path(g.logfile_path);
+    struct stat st;
+    size_t len = strlen(g.logfile_path);
+    if (logfile != NULL && stat(logfile, &st) == 0 && S_ISDIR(st.st_mode))
+      config_fatal("%s: LT_LOGFILE_PATH must name a file, not a directory "
+                   "('%s')", path, g.logfile_path);
+    if (len > 0 && g.logfile_path[len - 1] == '/')
+      config_fatal("%s: LT_LOGFILE_PATH must name a file, not a directory "
+                   "('%s')", path, g.logfile_path);
+  }
+
   /* root limit must be explicitly configured: it is the inheritance template */
   {
     struct UserLimit *r = limit_for("root", 0);
@@ -546,10 +541,6 @@ const char *config_path(void) { return config_path_used; }
  * Returned pointer is valid until the next call. */
 const char *config_resolve_path(const char *value) {
   return resolve_path(value);
-}
-
-int config_logfile_path_is_dir(const char *resolved, struct stat *st) {
-  return logfile_path_is_dir(resolved, st);
 }
 
 void config_dump(FILE *out) {

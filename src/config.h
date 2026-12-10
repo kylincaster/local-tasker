@@ -58,9 +58,6 @@ const char *config_path(void);
 /* Resolve a value from the config relative to the config file's directory. */
 const char *config_resolve_path(const char *value);
 
-/* 1 if LT_LOGFILE_PATH names a directory, 0 if it names a log file. */
-int config_logfile_path_is_dir(const char *resolved, struct stat *st);
-
 /* Print the effective configuration (used at startup so a run is reproducible
  * and AI/automated testing can assert on it). */
 void config_dump(FILE *out);

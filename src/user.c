@@ -11,6 +11,7 @@
 
 #include "defaults.h"
 #include "config.h"
+#include "error.h"
 #include "main.h"
 #include "user.h"
 #include <pwd.h>
@@ -36,6 +37,7 @@ void write_logfile(const struct Job *p) {
   // char buf[1024] = "";
   FILE *f = fopen(logfile_path, "a");
   if (f == NULL) {
+    warning("Cannot open job log file '%s'", logfile_path);
     return;
   }
   static char buf[100];

@@ -133,7 +133,7 @@ make LT_CPU_BIND=1      # NUMA 感知 CPU 绑定
 LT_SLOTS = 16              # 全局并发 slot 数
 LT_MAX_WALL_TIME = 604800  # 单个任务的墙钟时间上限，秒（604800 = 7 天）
 LT_FIRST_JOBID = 1000      # 全新数据库上的第一个任务 ID
-LT_LOGFILE_PATH = ./logs   # 任务日志：目录，或文件（其父目录作为日志目录）
+LT_LOGFILE_PATH = ./lt_log.txt   # 审计日志文件：每启动一个任务追加一行（不能是目录）
 LT_SQLITE_PATH = ./local-tasker.db   # 存队列和已完成任务的 SQLite 数据库
 LT_MAXFINISHED = 1000      # 已完成列表保留多少条
 LT_MAXCONN = 1000          # 最大并发客户端连接数

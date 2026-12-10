@@ -16,7 +16,7 @@ BASE='[global]
 LT_SLOTS = 16
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs
+LT_LOGFILE_PATH = ./lt_log.txt
 LT_SQLITE_PATH = ./db.sqlite
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
@@ -70,7 +70,7 @@ expect_ok "user slots above LT_SLOTS is clamped" "[global]
 LT_SLOTS = 4
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs
+LT_LOGFILE_PATH = ./lt_log.txt
 LT_SQLITE_PATH = ./db.sqlite
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
@@ -86,7 +86,7 @@ expect_ok "user max_wall_time above global is clamped" "[global]
 LT_SLOTS = 16
 LT_MAX_WALL_TIME = 3600
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs
+LT_LOGFILE_PATH = ./lt_log.txt
 LT_SQLITE_PATH = ./db.sqlite
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
@@ -162,7 +162,7 @@ expect_ok "trailing # comment after whitespace is a comment" "[global]
 LT_SLOTS = 16   # how many jobs at once
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs
+LT_LOGFILE_PATH = ./lt_log.txt
 LT_SQLITE_PATH = ./db.sqlite
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
@@ -175,7 +175,7 @@ expect_ok "trailing ; comment is a comment" "[global]
 LT_SLOTS = 4
 LT_MAX_WALL_TIME = 604800  ; seven days
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs
+LT_LOGFILE_PATH = ./lt_log.txt
 LT_SQLITE_PATH = ./db.sqlite
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
@@ -188,7 +188,7 @@ expect_fail "a '#' without whitespace is part of the value" "[global]
 LT_SLOTS = 16#x
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs
+LT_LOGFILE_PATH = ./lt_log.txt
 LT_SQLITE_PATH = ./db.sqlite
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
@@ -206,7 +206,7 @@ expect_ok "comments and blank lines ignored" "# leading comment
 LT_SLOTS = 16
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs
+LT_LOGFILE_PATH = ./lt_log.txt
 LT_SQLITE_PATH = ./db.sqlite
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
@@ -220,7 +220,7 @@ expect_ok "keys and values tolerate spaces" "[global]
   LT_SLOTS   =   16
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
-LT_LOGFILE_PATH = ./logs
+LT_LOGFILE_PATH = ./lt_log.txt
 LT_SQLITE_PATH = ./db.sqlite
 LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
@@ -230,18 +230,25 @@ LT_MAXCONN = 128
 max_wall_time = 604800
 " "LT_SLOTS" "16"
 
-hdr "relative path resolution"
+hdr "log file path and relative path resolution"
 mkdir -p "$W/sub"
-printf '%s' "$BASE" > "$W/sub/c.ini"
+printf '%s' "$BASE" | sed 's|LT_LOGFILE_PATH = ./lt_log.txt|LT_LOGFILE_PATH = ./nested/lt_log.txt|' > "$W/sub/c.ini"
+rm -rf "$W/sub/nested"
 startcfg "$W/sub/c.ini" out2.txt
-rm -rf "$W/sub/logs"
-startcfg "$W/sub/c.ini" out2.txt
-if [ -d "$W/sub/logs" ]; then
-  ok "relative LT_LOGFILE_PATH resolves next to the config file"
+if [ -d "$W/sub/nested" ]; then
+  ok "relative LT_LOGFILE_PATH creates its parent beside the config"
 else
   bad "relative path not resolved against config dir"; sed -n '1,10p' out2.txt
 fi
-[ -d "$W/sub/logs" ] && ok "logs directory created beside config" || bad "logs dir not created"
+grep -q 'LT_LOGFILE_PATH = ./nested/lt_log.txt' out2.txt \
+  && ok "log file path shown in config dump" || bad "config dump missing log file path"
+
+# Directories are no longer valid log paths: they silently dropped every job line.
+mkdir -p "$W/dirlog"
+printf '%s' "$BASE" | sed 's|LT_LOGFILE_PATH = ./lt_log.txt|LT_LOGFILE_PATH = ./dirlog|' > c.ini
+startcfg c.ini out3.txt
+grep -q 'must name a file, not a directory' out3.txt \
+  && ok "LT_LOGFILE_PATH rejects a directory" || bad "directory was accepted"
 
 hdr "result"
 echo "  pass=$PASS fail=$FAIL"

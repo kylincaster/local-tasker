@@ -127,6 +127,7 @@ CPPFLAGS += -I.
 
 COMMON_OBJS = $(OBJDIR)/sockpath.o \
 	$(OBJDIR)/msg.o \
+	$(OBJDIR)/worktree.o \
 	$(OBJDIR)/msgdump.o \
 	$(OBJDIR)/error.o \
 	$(OBJDIR)/utils.o \

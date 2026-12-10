@@ -218,6 +218,9 @@ void default_command_line(void) {
   command_line.stderr_apart = 0;
   command_line.linux_cmd = NULL;
   command_line.label = NULL;
+  command_line.work_tree = NULL;
+  command_line.unlock_tag = 0;
+  command_line.unlock_credential = NULL;
   command_line.depend_on_size = 0;
   command_line.depend_on = NULL; /* -1 means depend on previous */
   command_line.max_slots = 1;

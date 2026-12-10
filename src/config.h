@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <sys/stat.h>
 
+#include "worktree.h"
+
 /* Hard limits: a config value above these is rejected, not clamped, because
  * silently accepting nonsense hides operator mistakes. */
 #define MAX_SLOTS_LIMIT 8192
@@ -30,11 +32,14 @@ struct LtGlobalConfig {
   int rss_interval;          /* LT_RSS_INTERVAL: RSS sampling seconds, 0=off */
 };
 
-/* Per-user limits. slots / max_wall_time are -1 until resolved by inheritance. */
+/* Per-user limits. slots / max_wall_time are -1 until resolved by inheritance.
+ * credential is the optional, non-inherited --unlock-tag credential
+ * (empty = the auto-generated "user:<name>" fallback). */
 struct UserLimit {
   char name[USER_LIMIT_NAME_MAX];
   int slots;
   int64_t max_wall_time;
+  char credential[LT_CREDENTIAL_MAX];
 };
 
 /* Load and validate config.ini. `explicit_path` comes from --config; NULL means

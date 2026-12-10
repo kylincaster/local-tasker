@@ -88,6 +88,29 @@ int close_sqlite() {
   return sqlite3_close(db);
 }
 
+/* Work-tree tag column. Added last so the positional reads in read_DB() keep
+ * their historical indices: base columns, schedule_time, res_*, work_tree. */
+static int add_work_tree_column(const char *table) {
+  char stmt[256];
+  char *err_msg = NULL;
+  int rc;
+
+  snprintf(stmt, sizeof(stmt),
+           "ALTER TABLE %s ADD COLUMN work_tree TEXT NOT NULL DEFAULT ''",
+           table);
+  rc = sqlite3_exec(db, stmt, 0, 0, &err_msg);
+  if (rc != SQLITE_OK) {
+    if (err_msg == NULL || strstr(err_msg, "duplicate column name") == NULL) {
+      fprintf(stderr, "[open_sqlite] cannot add work_tree to %s: %s\n", table,
+              err_msg ? err_msg : "unknown error");
+      sqlite3_free(err_msg);
+      return -1;
+    }
+  }
+  sqlite3_free(err_msg);
+  return 0;
+}
+
 /* Append the resource-monitoring columns. Older databases get them through
  * ALTER TABLE; the columns are deliberately NOT in CREATE TABLE so that a
  * fresh and an upgraded database have the same column order (create first,
@@ -181,6 +204,8 @@ int open_sqlite() {
       sqlite3_exec(db, "ALTER TABLE Jobs ADD COLUMN schedule_time INT NOT NULL DEFAULT 0", 0, 0, 0);
   if (add_resource_columns("Jobs") != 0)
     error_flag--;
+  if (add_work_tree_column("Jobs") != 0)
+    error_flag--;
 
   if (rc != SQLITE_OK) {
     sqlite3_free(zErrMsg);
@@ -223,6 +248,8 @@ int open_sqlite() {
   if (rc == SQLITE_OK)
       sqlite3_exec(db, "ALTER TABLE Finished ADD COLUMN schedule_time INT NOT NULL DEFAULT 0", 0, 0, 0);
   if (add_resource_columns("Finished") != 0)
+    error_flag--;
+  if (add_work_tree_column("Finished") != 0)
     error_flag--;
 
   if (rc != SQLITE_OK) {
@@ -387,6 +414,8 @@ static int edit_DB(struct Job *job, const char *table, const char *action) {
   char *esc_label = sqlite3_mprintf("%q", label);
   char *esc_ptr = sqlite3_mprintf("%q", info->ptr);
   char *esc_work_dir = sqlite3_mprintf("%q", job->work_dir);
+  char *esc_work_tree =
+      sqlite3_mprintf("%q", job->work_tree != NULL ? job->work_tree : "");
 
   int uid = job->user ? (int)job->user->uid : -1;
 
@@ -403,12 +432,12 @@ static int edit_DB(struct Job *job, const char *table, const char *action) {
       "order_id, command_strip, work_dir,"
       "res_cpu_user_us,res_cpu_sys_us,res_cpu_total_us,res_wall_us,"
       "res_rss_cur_kb,res_rss_sum_kb,res_rss_peak_kb,res_rss_samples,"
-      "res_cpu_valid,res_rss_valid,res_virt_kb,res_virt_valid)"
+      "res_cpu_valid,res_rss_valid,res_virt_kb,res_virt_valid,work_tree)"
       "VALUES (%d,'%s',%d,'%s',%d,%d,%d,%d,'%s',%d,'%s',%d,%d,'%s','',%d,"
       "%d,%d,%d,%ld,%ld,%ld,%d,"
       "'%s',%d,%d,%ld,%ld,'%ld','%ld','%ld','%ld','%ld','%ld', "
       "%d, %d,'%s',"
-      "%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%d,%d,%lld,%d);",
+      "%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%d,%d,%lld,%d,'%s');",
       action, table, job->jobid, esc_command, job->state, esc_output,
       job->store_output, job->pid, uid, job->should_keep_finished,
       esc_depend, // job->depend_on,
@@ -431,7 +460,8 @@ static int edit_DB(struct Job *job, const char *table, const char *action) {
       resource->cpu_valid,
       resource->rss_valid,
       (long long)resource->virt_kb,
-      resource->virt_valid);
+      resource->virt_valid,
+      esc_work_tree);
   char *errmsg = NULL;
   int rs = sqlite3_exec(db, sql, NULL, NULL, &errmsg);
   free(depend_on);
@@ -444,6 +474,7 @@ static int edit_DB(struct Job *job, const char *table, const char *action) {
   sqlite3_free(esc_label);
   sqlite3_free(esc_ptr);
   sqlite3_free(esc_work_dir);
+  sqlite3_free(esc_work_tree);
 
   if (rs != SQLITE_OK) {
     fprintf(stderr, "[insert_DB] SQL error: %s by %s\n", errmsg, sql);
@@ -484,6 +515,42 @@ int set_state_DB(int jobid, int state) {
     sqlite3_free(err_msg);
     return -1;
   }
+  return 0;
+}
+
+/* Persist one job's work-tree tag. An empty/NULL value clears it. */
+int set_work_tree_DB(int jobid, const char *table, const char *work_tree) {
+  sqlite3_stmt *stmt = NULL;
+  char stmt_sql[256];
+  int rc;
+
+  if (work_tree == NULL)
+    work_tree = "";
+  snprintf(stmt_sql, sizeof(stmt_sql),
+           "UPDATE %s SET work_tree = ? WHERE jobid = ?;", table);
+  rc = sqlite3_prepare_v2(db, stmt_sql, -1, &stmt, NULL);
+  if (rc != SQLITE_OK) {
+    fprintf(stderr, "Failed to prepare statement: %s\n", sqlite3_errmsg(db));
+    return -1;
+  }
+  sqlite3_bind_text(stmt, 1, work_tree, -1, SQLITE_TRANSIENT);
+  sqlite3_bind_int(stmt, 2, jobid);
+  rc = sqlite3_step(stmt);
+  if (rc != SQLITE_DONE) {
+    fprintf(stderr, "Update work_tree failed: %s\n", sqlite3_errmsg(db));
+    sqlite3_finalize(stmt);
+    return -1;
+  }
+  /* The caller resolved the job from memory, so exactly one row must exist.
+   * Treat a missing row as a persistence failure instead of silently clearing
+   * only the in-memory tag. */
+  if (sqlite3_changes(db) != 1) {
+    fprintf(stderr, "Update work_tree: no row for job %d in %s\n", jobid,
+            table);
+    sqlite3_finalize(stmt);
+    return -1;
+  }
+  sqlite3_finalize(stmt);
   return 0;
 }
 
@@ -684,6 +751,17 @@ struct Job *read_DB(int jobid, const char *table) {
     job->resource.virt_kb = sqlite3_column_int64(stmt, 47);
     job->resource.virt_valid = sqlite3_column_int(stmt, 48);
     job->resource.rss_last_sample = 0;
+
+    /* Last column added by add_work_tree_column(); older databases get it via
+     * ALTER TABLE, so a row always has it by the time read_DB() runs. */
+    {
+      const char *wt = (const char *)sqlite3_column_text(stmt, 49);
+      if (wt != NULL && wt[0] != '\0') {
+        job->work_tree = strdup(wt);
+      } else {
+        job->work_tree = NULL;
+      }
+    }
 
   } else {
     fprintf(stderr, "[read_DB] no row found for job %d in %s\n", jobid, table);

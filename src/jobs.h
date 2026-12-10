@@ -12,6 +12,7 @@
 #include <sys/types.h>
 #include <time.h>
 #include "vec.h"
+#include "worktree.h"
 
 struct Msg;
 
@@ -96,6 +97,10 @@ struct Job {
   int notify_errorlevel_to_size;
   int dependency_errorlevel;
   char *label;
+  /* Opaque work-tree permission tag (--work-tree). NULL/empty = untagged,
+   * which keeps the historical "no extra permission needed" behaviour. The
+   * value is never shown to users; the list only marks tagged jobs with '#'. */
+  char *work_tree;
   struct Procinfo info;
   struct ResourceStats resource;
   int num_slots;
@@ -165,14 +170,16 @@ int s_newjob(int s, struct Msg *m, struct User *user);
 void s_delete_job(int jobid);
 void job_finished(const struct Result *result, int jobid);
 void s_mark_job_running(int jobid);
-void s_clear_finished(struct User *user);
+void s_clear_finished(struct User *user, const struct WorkTreeAuth *auth);
 void s_process_runjob_ok(int jobid, char *oname, int pid);
 void s_send_runjob(int s, int jobid);
 void s_send_newjob_ok(int socket, int jobid);
 void s_set_max_slots(int s, int new_max_slots);
 void s_get_max_slots(int s);
-void s_kill_all_jobs(int s, struct User *user);
-void s_count_running_jobs(int s, struct User *user);
+void s_kill_all_jobs(int s, struct User *user,
+                     const struct WorkTreeAuth *auth);
+void s_count_running_jobs(int s, struct User *user,
+                          const struct WorkTreeAuth *auth);
 void s_check_holdon(void);
 
 void s_check_running_health(void);

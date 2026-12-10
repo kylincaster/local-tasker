@@ -4,6 +4,28 @@ All notable changes to LocalTasker.
 
 ## [Unreleased]
 
+### Added — work-tree tag isolation
+
+- Jobs accept an opaque `--work-tree <tag>` permission tag, stored per job
+  (SQLite `work_tree` column, added in place for existing databases).
+- Pause, resume, requeue, remove, kill and the bulk operations `-T`, `-C`, `-u`
+  and `-U` enforce the tag in the scheduler core. A tagged job requires the
+  matching `--work-tree`; untagged jobs keep the historical unrestricted
+  behaviour.
+- `--unlock-tag[=<credential>] <jobid>` is a standalone action whose only effect
+  is removing that job's tag. It cannot be combined with another action and is
+  not a permission bypass. Root may omit the credential.
+- `[user:NAME] credential = ...` in `config.ini` sets the per-user credential
+  accepted by `--unlock-tag`; when absent the default is `user:<name>` and
+  `--show-credential` prints it.
+- `-l` still shows every job by default; `--work-tree <tag>` filters the list
+  (visibility only), and tagged job IDs get a trailing `#` (`1001#`). `-i`
+  reports `Work tree: Tagged|Untagged`; the tag value is never displayed.
+- Protocol version is now **734**; client and server must be replaced together.
+- New `tools/worktree-selftest.sh` (debug channel) covers matching/mismatched
+  tags, unlock credentials, filtering, untagged compatibility, bulk operations
+  and restart persistence.
+
 ### Changed — `LT_LOGFILE_PATH` is now always a file
 
 - `LT_LOGFILE_PATH` must name the per-job audit log **file**, default

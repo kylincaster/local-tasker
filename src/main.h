@@ -59,7 +59,9 @@ enum Request {
   c_GET_ENV,
   c_SET_ENV,
   c_UNSET_ENV,
-  c_FIND_PID
+  c_FIND_PID,
+  c_SHOW_CREDENTIAL,
+  c_UNLOCK_TAG
 };
 
 /* Actions local-taskerhub can perform against an already running server
@@ -86,6 +88,9 @@ struct CommandLine {
   } command;
   char *linux_cmd;
   char *label;
+  char *work_tree;       /* --work-tree <tag> (submit / filter / operation) */
+  int unlock_tag;        /* --unlock-tag was given */
+  char *unlock_credential; /* optional --unlock-tag=<credential> */
   char *config_path;   /* --config PATH, overrides <exe dir>/config.ini */
   char *logfile;
   char *outfile;

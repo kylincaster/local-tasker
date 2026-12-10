@@ -8,12 +8,18 @@
 #define MSG_H
 
 #include "jobs.h"
+#include "worktree.h"
 
-/* v733: RUNJOB may be followed by "NAME=VALUE\n" --setenv lines
+/* v734: struct Msg gained the top-level `auth` block (work-tree tag, unlock
+ *       credential and list flags) and NEWJOB carries the job's work-tree tag.
+ *       The struct layout changed, so client and server must be the same build;
+ *       an older peer is rejected by the version check.
+ *
+ * v733: RUNJOB may be followed by "NAME=VALUE\n" --setenv lines
  *       (m.u.runjob.env_size); ANSWER_STATE carries m.u.state_info.failed.
  *       A pre-733 client would desync on the trailing RUNJOB bytes, so it must
  *       fail the version check instead. */
-enum { CMD_LEN = 500, PROTOCOL_VERSION = 733 };
+enum { CMD_LEN = 500, PROTOCOL_VERSION = 734 };
 
 enum MsgTypes {
   KILL_SERVER,
@@ -78,6 +84,12 @@ enum MsgTypes {
   ENDJOB_OK,
   BIND_ON,
   BIND_OFF,
+  /* Ask the server for this caller's unlock credential. The answer is a
+   * LIST_LINE. Added in v734; appended so older numbering stays stable. */
+  GET_CREDENTIAL,
+  /* Standalone --unlock-tag action: remove the work-tree tag from one job.
+   * Added in v734; the answer is a LIST_LINE. */
+  UNLOCK_TAG,
 };
 
 enum ListFormat { DEFAULT, JSON, TAB };
@@ -85,6 +97,15 @@ enum ListFormat { DEFAULT, JSON, TAB };
 struct Msg {
   enum MsgTypes type;
   int jobid;
+  /* Work-tree authorization data, valid for job-operation requests and for
+   * NEWJOB (where `work_tree` is the tag to assign). Kept outside the union so
+   * every request type can read it without aliasing other fields. */
+  struct {
+    char work_tree[LT_WORK_TREE_MAX];   /* --work-tree value / NEWJOB tag */
+    char credential[LT_CREDENTIAL_MAX]; /* --unlock-tag credential */
+    int unlock;   /* 1 = --unlock-tag was given */
+    int for_kill; /* ASK_OUTPUT: request originated from `-k` */
+  } auth;
   union {
     struct {
       int command_size;

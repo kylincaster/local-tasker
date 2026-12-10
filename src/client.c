@@ -31,6 +31,21 @@ static void c_wait_job_send();
 
 static void c_wait_running_job_send();
 
+/* Copy the work-tree CLI options into a request. The server performs the real
+ * checks; this only carries what the user asked for. */
+static void fill_auth(struct Msg *m) {
+  memset(&m->auth, 0, sizeof(m->auth));
+  if (command_line.work_tree != NULL)
+    snprintf(m->auth.work_tree, sizeof(m->auth.work_tree), "%s",
+             command_line.work_tree);
+  if (command_line.unlock_tag) {
+    m->auth.unlock = 1;
+    if (command_line.unlock_credential != NULL)
+      snprintf(m->auth.credential, sizeof(m->auth.credential), "%s",
+               command_line.unlock_credential);
+  }
+}
+
 char *build_command_string() {
   return charArray_string(command_line.command.num, command_line.command.array);
 }
@@ -42,6 +57,7 @@ void c_new_job() {
   char *myenv;
 
   m.type = NEWJOB;
+  fill_auth(&m); /* carries the optional work-tree tag for this job */
 
   getcwd(path, 2048);
   new_command = command_line.linux_cmd; // build_command_string();
@@ -349,6 +365,7 @@ void c_list_jobs() {
   m.u.list.list_format = command_line.list_format;
   m.u.list.term_width = term_width;
   m.jobid = command_line.jobid;
+  fill_auth(&m); /* only an explicit --work-tree filters the list */
   send_msg(server_socket, &m);
 }
 
@@ -358,6 +375,7 @@ void c_list_jobs_all() {
   m.type = LIST_ALL;
   m.u.list.list_format = command_line.list_format;
   m.u.list.term_width = term_width;
+  fill_auth(&m);
   // m.u.list.plain_list = command_line.plain_list;
   send_msg(server_socket, &m);
 }
@@ -462,6 +480,7 @@ void c_suspend_user(int uid) {
   // int res;
   m.type = SUSPEND_USER;
   m.jobid = uid;
+  fill_auth(&m);
   send_msg(server_socket, &m);
 }
 
@@ -470,6 +489,7 @@ void c_resume_user(int uid) {
   // int res;
   m.type = RESUME_USER;
   m.jobid = uid;
+  fill_auth(&m);
   send_msg(server_socket, &m);
 }
 
@@ -558,18 +578,22 @@ void c_clear_finished() {
     }
   }
   m.type = CLEAR_FINISHED;
+  fill_auth(&m);
 
   send_msg(server_socket, &m);
 }
 
-static char *get_output_file(pid_t *pid) {
+static char *get_output_file(pid_t *pid, int for_kill) {
   struct Msg m = default_msg();
   int res;
   char *string = 0;
 
-  /* Send the request */
+  /* Send the request. `for_kill` makes the server apply the work-tree
+   * permission check; plain reads keep the historical behaviour. */
   m.type = ASK_OUTPUT;
   m.jobid = command_line.jobid;
+  fill_auth(&m);
+  m.auth.for_kill = for_kill;
   send_msg(server_socket, &m);
 
   /* Receive the answer */
@@ -616,6 +640,7 @@ void c_hold_job(int jobid) {
   struct Msg m = default_msg();
   m.type = HOLD_JOB;
   m.jobid = jobid;
+  fill_auth(&m);
   send_msg(server_socket, &m);
   c_wait_server_lines();
 }
@@ -628,6 +653,7 @@ void c_cont_job(int jobid) {
   struct Msg m = default_msg();
   m.type = CONT_JOB;
   m.jobid = jobid;
+  fill_auth(&m);
   send_msg(server_socket, &m);
   // not error, restart job
   if (wait_server_lines_and_check("Error") == 0) {
@@ -643,6 +669,7 @@ int c_requeue_job(int jobid) {
    * ("Job [N] requeued") or an error line starting with "Error:". */
   m.type = REQUEUE_JOB;
   m.jobid = jobid;
+  fill_auth(&m);
   send_msg(server_socket, &m);
   return wait_server_lines_and_check("Error") ? 1 : 0;
 }
@@ -651,7 +678,7 @@ int c_requeue_job(int jobid) {
 int c_tail() {
   char *str;
   pid_t pid;
-  str = get_output_file(&pid);
+  str = get_output_file(&pid, 0);
   if (str == 0) {
     error("Error: the output is not stored. Cannot tail.\n");
   }
@@ -664,7 +691,7 @@ int c_tail() {
 int c_cat() {
   char *str;
   pid_t pid;
-  str = get_output_file(&pid);
+  str = get_output_file(&pid, 0);
   if (str == 0) {
     error("Error: the output is not stored. Cannot cat.\n");
   }
@@ -677,7 +704,7 @@ void c_show_output_file() {
   char *str;
   pid_t pid;
   /* This will exit if there is any error */
-  str = get_output_file(&pid);
+  str = get_output_file(&pid, 0);
   if (str == 0) {
     error("Error: the output is not stored.\n");
   }
@@ -688,7 +715,7 @@ void c_show_output_file() {
 void c_show_pid() {
   pid_t pid;
   /* This will exit if there is any error */
-  get_output_file(&pid);
+  get_output_file(&pid, 0);
   printf("%i\n", pid);
 }
 
@@ -717,7 +744,7 @@ int c_find_pid(pid_t pid, int deep_search) {
 void c_kill_job() {
   pid_t pid = 0;
   /* This will exit if there is any error */
-  get_output_file(&pid);
+  get_output_file(&pid, 1);
 
   if (pid == -1 || pid == 0) {
     error("Error: strange PID received: %i\n", pid);
@@ -746,6 +773,7 @@ void c_kill_all_jobs() {
   }
   /* Send the request */
   m.type = KILL_ALL;
+  fill_auth(&m);
   send_msg(server_socket, &m);
 
   /* Receive the answer */
@@ -775,6 +803,7 @@ void c_remove_job() {
   /* Send the request */
   m.type = REMOVEJOB;
   m.jobid = command_line.jobid;
+  fill_auth(&m);
 
   send_msg(server_socket, &m);
 
@@ -900,6 +929,7 @@ void c_move_urgent() {
   /* Send the request */
   m.type = URGENT;
   m.jobid = command_line.jobid;
+  fill_auth(&m);
   send_msg(server_socket, &m);
 
   /* Receive the answer */
@@ -973,6 +1003,7 @@ void c_swap_jobs() {
   m.type = SWAP_JOBS;
   m.u.swap.jobid1 = command_line.jobid;
   m.u.swap.jobid2 = command_line.jobid2;
+  fill_auth(&m);
   send_msg(server_socket, &m);
 
   /* Receive the answer */
@@ -1195,6 +1226,21 @@ void c_unset_env() {
   m.u.size = strlen(command_line.label) + 1;
   send_msg(server_socket, &m);
   send_bytes(server_socket, command_line.label, m.u.size);
+}
+
+void c_show_credential(void) {
+  struct Msg m = default_msg();
+  m.type = GET_CREDENTIAL;
+  send_msg(server_socket, &m);
+}
+
+/* Standalone action: ask the server to remove this job's work-tree tag. */
+void c_unlock_job_tag(int jobid) {
+  struct Msg m = default_msg();
+  m.type = UNLOCK_TAG;
+  m.jobid = jobid;
+  fill_auth(&m);
+  send_msg(server_socket, &m);
 }
 
 void c_check_daemon() {

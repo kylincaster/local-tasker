@@ -167,7 +167,7 @@ Client-side environment variables still exist:
 | `LT_ENV` | *(unset)* | Command that gathers job info at enqueue |
 | `TMPDIR` | `/tmp` | Fallback directory for output files |
 
-For users migrating from older "Task Spooler PLUS 2.x" builds, `docs/origin-and-usage.md` documents the environment-variable map, database and socket changes, cgroup prefixes and the protocol pairing (client and server must be replaced together; protocol version 733).
+For users migrating from older "Task Spooler PLUS 2.x" builds, `docs/origin-and-usage.md` documents the environment-variable map, database and socket changes, cgroup prefixes and the protocol pairing (client and server must be replaced together; protocol version 734).
 
 ## How it works
 

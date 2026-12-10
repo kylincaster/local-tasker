@@ -11,7 +11,9 @@ CPU limiting via cgroups and crash-recovery via SQLite3.
 .SH ACTIONS
 .TP
 \fB\-l\fR
-List jobs for the current user (default action).
+List jobs for the current user (default action). Every job is listed by
+default; a trailing \fB#\fR on the job ID means the job carries a work-tree
+tag. The tag value itself is never displayed.
 .TP
 \fB\-A\fR
 List jobs for all users.
@@ -134,6 +136,23 @@ Resume a paused job (thaw via cgroups).
 .TP
 \fB\-\-requeue\fR [\fIid\fR]
 Requeue a running or paused job, moving it to the tail of the queue.
+.TP
+\fB\-\-work\-tree\fR <\fItag\fR>
+Assign a work-tree tag when submitting a job, or filter the job list to that
+tag. Filtering is visibility only: it does not grant permission to operate on
+the listed jobs. Without this option the list shows every job. Jobs submitted
+without a tag remain untagged and are not restricted.
+.TP
+\fB\-\-unlock\-tag\fR[=\fIcredential\fR] <\fIid\fR>
+Standalone action: remove the work-tree tag from the given job. It takes exactly
+one job id and cannot be combined with another action. Root may omit the
+credential; other users pass their own as
+\fB\-\-unlock\-tag=\fIcredential\fR <\fIid\fR> (see \fB\-\-show\-credential\fR
+and the \fBcredential\fR key in \fBconfig.ini\fR). Removing the tag is the whole
+effect: the job then behaves like any untagged job.
+.TP
+\fB\-\-show\-credential\fR
+Print the caller's own \fB\-\-unlock\-tag\fR credential.
 .TP
 \fB\-\-suspend\fR [\fIuser\fR]
 Suspend all jobs for the given user.

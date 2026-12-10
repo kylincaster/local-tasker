@@ -91,7 +91,7 @@ its child, and when the server comes back it reconnects and reports the
 result through the `RECONNECT` protocol.
 
 Persistence is SQLite3 in WAL mode: jobs, states and timings survive
-crashes and reboots. The wire protocol is version **733** — client and
+crashes and reboots. The wire protocol is version **734** — client and
 server must be the same build, so replace the pair together. Resource
 control: cgroups v1/v2 CPU quotas, freezer pause/resume, optional
 NUMA-aware CPU binding (build-time, `LT_CPU_BIND=1`).

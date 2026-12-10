@@ -339,6 +339,7 @@ int main(int argc, char **argv) {
 }
 C
 if cc -std=gnu11 -I"$REPO/src" -I"$REPO" reload_test.c "$REPO/obj-debug/config.o" \
+     "$REPO/obj-debug/worktree.o" \
      -o reload_test 2>reload_compile.log && [ "$(./reload_test "$W/reload")" = "ok" ]; then
   ok "reload: reorder/add/edit applied, globals fixed, removal/malformed rejected"
 else

@@ -575,9 +575,18 @@ def parse_config(path: Path) -> Detected:
                 glob.setdefault(key, value)
                 misplaced_globals.append(key)
                 continue
-            if key not in ("slots", "max_wall_time"):
+            if key not in ("slots", "max_wall_time", "credential"):
                 raise ConfigProblem(
                     f"line {lineno}: unknown key '{key}' in [user:{user}]")
+            if key == "credential":
+                # Optional --unlock-tag credential; config.c treats it as an
+                # opaque non-empty string and never inherits it from root.
+                if not value:
+                    raise ConfigProblem(
+                        f"line {lineno}: [user:{user}] credential must not be "
+                        "empty")
+                users[user][key] = value
+                continue
             if not value.isdigit() or int(value) <= 0:
                 raise ConfigProblem(
                     f"line {lineno}: [user:{user}] {key} must be a positive "
@@ -935,6 +944,8 @@ def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
     lines.append(f"slots = {root['slots']}")
     if "max_wall_time" in root:
         lines.append(f"max_wall_time = {root['max_wall_time']}")
+    if "credential" in root:
+        lines.append(f"credential = {root['credential']}")
     for name, values in users.items():
         if name == "root":
             continue
@@ -943,6 +954,8 @@ def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
             lines.append(f"slots = {values['slots']}")
         if "max_wall_time" in values:
             lines.append(f"max_wall_time = {values['max_wall_time']}")
+        if "credential" in values:
+            lines.append(f"credential = {values['credential']}")
     lines.append("")
     return "\n".join(lines)
 
@@ -1365,6 +1378,10 @@ def confirm_users(prompter: Prompter, proposal: dict[str, dict[str, str]],
     wall = prompter.ask_int("max_wall_time for [user:root] (seconds)",
                             default_wall, 1, global_wall)
     users["root"] = {"slots": str(slots), "max_wall_time": str(wall)}
+    # The work-tree unlock credential is not proposed and never inherited;
+    # preserve an operator-provided value untouched.
+    if "credential" in root_proposal:
+        users["root"]["credential"] = root_proposal["credential"]
 
     if existing:
         extra = [n for n in existing if n != "root"]
@@ -1378,6 +1395,8 @@ def confirm_users(prompter: Prompter, proposal: dict[str, dict[str, str]],
         users[name] = {"slots": str(u_slots)}
         if "max_wall_time" in current:
             users[name]["max_wall_time"] = current["max_wall_time"]
+        if "credential" in current:
+            users[name]["credential"] = current["credential"]
 
     if prompter.interactive and prompter.ask_yes_no(
             "Add another user section?", False):

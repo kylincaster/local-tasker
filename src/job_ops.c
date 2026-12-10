@@ -59,6 +59,12 @@ static int add_job_to_json_array(struct Job *p, cJSON *jobs) {
        cJSON_AddItemToObject(job, key, field); } while(0)
 
   ADD_NUM("jobid",     p->jobid);
+  /* Only the presence of a tag is exposed, never its value. */
+  {
+    field = cJSON_CreateBool(work_tree_job_has_tag(p));
+    if (field != NULL)
+      cJSON_AddItemToObject(job, "tagged", field);
+  }
   {
     /* The state names in jstate2string() are padded for the -l columns.
      * JSON consumers want "running", not "running ". A copied string is
@@ -188,12 +194,17 @@ static int add_job_to_json_array(struct Job *p, cJSON *jobs) {
   return 1;
 }
 
-void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid) {
+void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid,
+            const struct WorkTreeAuth *auth) {
   s_update_slots_usage();
 
   size_t an = vec_size(&active_jobs);
   size_t fn = vec_size(&finished_jobs);
   char *buffer;
+  /* Visibility filter only: seeing a job in another tree (or hiding the
+   * current one) never grants permission to operate on it. No --work-tree
+   * means no filter: the list shows everything by default. */
+  const char *filter = work_tree_list_filter(auth);
 
   if (listFormat == DEFAULT) {
     buffer = joblist_headers();
@@ -203,7 +214,8 @@ void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid) {
     for (size_t i = 0; i < an; i++) {
       struct Job *p = (struct Job *)vec_get(&active_jobs, i);
       if (p->state != HOLDING_CLIENT) {
-        if (!user || p->user == user || user == USER(0)) {
+        if ((!user || p->user == user || user == USER(0))
+            && work_tree_list_visible(p, filter)) {
           buffer = joblist_line(p);
           send_list_line(s, buffer);
           free(buffer);
@@ -216,7 +228,8 @@ void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid) {
 
     for (size_t i = 0; i < fn; i++) {
       struct Job *p = (struct Job *)vec_get(&finished_jobs, i);
-      if (!user || p->user == user || user == USER(0)) {
+      if ((!user || p->user == user || user == USER(0))
+          && work_tree_list_visible(p, filter)) {
         buffer = joblist_line(p);
         send_list_line(s, buffer);
         free(buffer);
@@ -233,25 +246,27 @@ void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid) {
     if (jobid > 0) {
       /* single job lookup */
       struct Job *p = findjob(jobid);
-      if (p && p->state != HOLDING_CLIENT) {
+      if (p && p->state != HOLDING_CLIENT && work_tree_list_visible(p, filter)) {
         if (add_job_to_json_array(p, jobs) == 0) goto end;
       }
       if (!p) {
         p = find_finished_job(jobid);
-        if (p) {
+        if (p && work_tree_list_visible(p, filter)) {
           if (add_job_to_json_array(p, jobs) == 0) goto end;
         }
       }
     } else {
       for (size_t i = 0; i < an; i++) {
         struct Job *p = (struct Job *)vec_get(&active_jobs, i);
-        if (p->state != HOLDING_CLIENT) {
+        if (p->state != HOLDING_CLIENT && work_tree_list_visible(p, filter)) {
           if (add_job_to_json_array(p, jobs) == 0) goto end;
         }
       }
       for (size_t i = 0; i < fn; i++) {
         struct Job *p = (struct Job *)vec_get(&finished_jobs, i);
-        if (add_job_to_json_array(p, jobs) == 0) goto end;
+        if (work_tree_list_visible(p, filter)) {
+          if (add_job_to_json_array(p, jobs) == 0) goto end;
+        }
       }
     }
 
@@ -276,7 +291,8 @@ void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid) {
       struct Job *p = findjob(jobid);
       if (p == NULL)
         p = find_finished_job(jobid);
-      if (p != NULL && p->state != HOLDING_CLIENT) {
+      if (p != NULL && p->state != HOLDING_CLIENT
+          && work_tree_list_visible(p, filter)) {
         buffer = joblist_line_plain(p);
         send_list_line(s, buffer);
         free(buffer);
@@ -285,7 +301,7 @@ void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid) {
     }
     for (size_t i = 0; i < an; i++) {
       struct Job *p = (struct Job *)vec_get(&active_jobs, i);
-      if (p->state != HOLDING_CLIENT) {
+      if (p->state != HOLDING_CLIENT && work_tree_list_visible(p, filter)) {
         buffer = joblist_line_plain(p);
         send_list_line(s, buffer);
         free(buffer);
@@ -293,15 +309,20 @@ void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid) {
     }
     for (size_t i = 0; i < fn; i++) {
       struct Job *p = (struct Job *)vec_get(&finished_jobs, i);
-      buffer = joblist_line_plain(p);
-      send_list_line(s, buffer);
-      free(buffer);
+      if (work_tree_list_visible(p, filter)) {
+        buffer = joblist_line_plain(p);
+        send_list_line(s, buffer);
+        free(buffer);
+      }
     }
   }
 }
 
-void s_list_all(int s, enum ListFormat listFormat) {
+void s_list_all(int s, enum ListFormat listFormat,
+                const struct WorkTreeAuth *auth) {
   char *buffer;
+  const char *filter = work_tree_list_filter(auth);
+  (void)listFormat;
   buffer = joblist_headers();
   send_list_line(s, buffer);
   free(buffer);
@@ -311,7 +332,7 @@ void s_list_all(int s, enum ListFormat listFormat) {
 
   for (size_t i = 0; i < an; i++) {
     struct Job *p = (struct Job *)vec_get(&active_jobs, i);
-    if (p->state != HOLDING_CLIENT) {
+    if (p->state != HOLDING_CLIENT && work_tree_list_visible(p, filter)) {
       buffer = joblist_line(p);
       send_list_line(s, buffer);
       free(buffer);
@@ -323,6 +344,8 @@ void s_list_all(int s, enum ListFormat listFormat) {
 
   for (size_t i = 0; i < fn; i++) {
     struct Job *p = (struct Job *)vec_get(&finished_jobs, i);
+    if (!work_tree_list_visible(p, filter))
+      continue;
     buffer = joblist_line(p);
     send_list_line(s, buffer);
     free(buffer);
@@ -377,6 +400,10 @@ void s_job_info(int s, int jobid) {
   }
   fd_nprintf(s, 100, "\n");
   fd_nprintf(s, 100, "User: %s [%d]\n", p->user->name, p->user->uid);
+  /* Presence only: the tag value itself is a permission token and is never
+   * printed. Keeps the detailed view consistent with the '#' list marker. */
+  fd_nprintf(s, 100, "Work tree: %s\n",
+             work_tree_job_has_tag(p) ? "Tagged" : "Untagged");
   fd_nprintf(s, 100, "State: %9s PID: %-6d%s\n", jstate2string_user(p), p->pid, status);
 #ifdef LT_CPU_BIND
   if (p->cpu_alloc) {
@@ -607,9 +634,11 @@ void s_send_state(int s, int jobid) {
   send_state(s, p);
 }
 
-void s_send_output(int s, int jobid) {
+void s_send_output(int s, int jobid, struct User *user,
+                   const struct WorkTreeAuth *auth, int for_kill) {
   struct Job *p = 0;
   struct Msg m = default_msg();
+  char wterr[256];
 
   if (jobid == -1) {
     if (busy_slots > 0) {
@@ -641,6 +670,14 @@ void s_send_output(int s, int jobid) {
     else
       snprintf(buff, 255, "[s_send_output] Job %i not finished or not running.\n", jobid);
     send_list_line(s, buff);
+    return;
+  }
+
+  /* `-k` uses ASK_OUTPUT to learn the PID, so the work-tree check for the kill
+   * operation has to live here. Plain reads (-c/-t/-o/-p) keep their historical
+   * behaviour: the isolation rule protects operations, not visibility. */
+  if (for_kill && !work_tree_job_allowed(p, user, auth, wterr, sizeof(wterr))) {
+    send_list_line(s, wterr);
     return;
   }
 

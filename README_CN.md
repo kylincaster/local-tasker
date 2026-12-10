@@ -167,7 +167,7 @@ slots = 4                        # max_wall_time 继承自 [user:root]
 | `LT_ENV` | *（未设置）* | 入队时收集任务信息的命令 |
 | `TMPDIR` | `/tmp` | 输出文件的兜底目录 |
 
-从更早的“Task Spooler PLUS 2.x”迁移的用户，可以参考 `docs/origin-and-usage.zh.md`：里面有环境变量对照表、数据库和 socket 路径变更、cgroup 前缀，以及协议配对说明（客户端和服务端必须成对替换，协议版本为 733）。
+从更早的“Task Spooler PLUS 2.x”迁移的用户，可以参考 `docs/origin-and-usage.zh.md`：里面有环境变量对照表、数据库和 socket 路径变更、cgroup 前缀，以及协议配对说明（客户端和服务端必须成对替换，协议版本为 734）。
 
 ## 工作原理
 

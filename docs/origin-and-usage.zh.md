@@ -81,7 +81,7 @@ local-tasker (client)  ──Unix socket──▶  local-taskerhub (server daemo
 着它的子进程，服务端回来后它重连，并通过 `RECONNECT` 协议把结果补报上去。
 
 持久化用 WAL 模式的 SQLite3：任务、状态、计时在崩溃和重启后都在。客户端和
-服务端之间的协议版本是 **733**，两边必须是同一次编译的产物，升级时成对
+服务端之间的协议版本是 **734**，两边必须是同一次编译的产物，升级时成对
 替换。资源控制：cgroups v1/v2 CPU 配额、freezer 冻结/恢复、可选的 NUMA 感知
 CPU 绑定（编译期功能，`LT_CPU_BIND=1`）。
 

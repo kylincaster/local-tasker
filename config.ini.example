@@ -51,9 +51,17 @@ max_wall_time = 604800
 
 
 # Per-user limits. Anything omitted here is inherited from [user:root].
+#
+# credential is optional and is NOT inherited: it is the value accepted by
+#     local-tasker --unlock-tag=<credential> <jobid>
+# for this Linux user, authorizing removal of that job's work-tree tag. Root
+# may omit it. When it is omitted, LocalTasker uses the auto-generated
+# "user:<name>" value (print it with `local-tasker --show-credential`). No
+# encryption or key management is involved; the calling LLM is trusted.
 [user:kylin]
 slots = 10
 max_wall_time = 324800
+# credential = wtree-kylin-secret
 
 [user:test1]
 slots = 10

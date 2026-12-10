@@ -76,6 +76,34 @@ static void s_newjob_nok(int index);
 
 static void clean_after_client_disappeared(int socket, int index);
 
+/* Copy the work-tree authorization fields out of the wire message into
+ * NUL-terminated storage. The arrays are fixed-size on the wire, so a hostile
+ * client could send 128 non-NUL bytes; every later strcmp()/strlen() must see a
+ * terminated string. Malformed (unterminated) fields are treated as absent. */
+static struct WorkTreeAuth auth_from_msg(const struct Msg *m) {
+  static char tag[LT_WORK_TREE_MAX];
+  static char credential[LT_CREDENTIAL_MAX];
+  struct WorkTreeAuth a;
+  size_t n;
+
+  n = strnlen(m->auth.work_tree, sizeof(m->auth.work_tree));
+  if (n >= sizeof(tag))
+    n = 0;
+  memcpy(tag, m->auth.work_tree, n);
+  tag[n] = '\0';
+
+  n = strnlen(m->auth.credential, sizeof(m->auth.credential));
+  if (n >= sizeof(credential))
+    n = 0;
+  memcpy(credential, m->auth.credential, n);
+  credential[n] = '\0';
+
+  a.tag = tag;
+  a.unlock = m->auth.unlock;
+  a.credential = credential;
+  return a;
+}
+
 /* A client reports its terminal width so the server can size the command
  * column. Old, buggy or hostile clients can send anything (0, negatives, or
  * garbage like 65535); clamp it so one LIST cannot balloon the listing. */
@@ -445,6 +473,9 @@ static void server_loop(int ls) {
             snprintf(u->name, USER_NAME_WIDTH, "%s", pw->pw_name);
             u->max_slots = rl->slots;
             u->max_wall_time = rl->max_wall_time;
+            /* Unlisted users get no config work-tree default and the
+             * deterministic "user:<name>" unlock credential. */
+            work_tree_user_defaults(u);
             vec_push(&users_vec, u);
             printf("user '%s' (uid %d) not in config, inheriting [user:root] "
                    "limits (slots=%d)\n", pw->pw_name, (int)scred.uid,
@@ -610,10 +641,20 @@ static void clean_after_client_disappeared(int socket, int index) {
 }
 
 
-static void s_remove_all_queues(struct User *user) {
+static void s_remove_all_queues(struct User *user,
+                                const struct WorkTreeAuth *auth) {
   int i = 0;
   while (i < nconnections) {
     if (user == USER(0) || client_cs[i].user == user) {
+      /* A queued job protected by another work-tree must survive `-T`, just
+       * like a running one. Untagged jobs and the caller's own tree pass. */
+      struct Job *job = findjob(client_cs[i].jobid);
+      char err[256];
+      if (job != NULL
+          && !work_tree_job_allowed(job, user, auth, err, sizeof(err))) {
+        i++;
+        continue;
+      }
       if (job_is_running(client_cs[i].jobid) != 1) {
         clean_after_client_disappeared(client_cs[i].socket, i);
       } else {
@@ -652,6 +693,7 @@ static enum Break client_read(int index) {
   }
   // printf("client_read(%d), m.type = %d\n", index, m.type);
   struct User *user = client_cs[index].user;
+  struct WorkTreeAuth auth = auth_from_msg(&m);
 
   /* Time-out unlock */
   if (user_locker != NULL) {
@@ -684,17 +726,17 @@ static enum Break client_read(int index) {
     remove_connection(index);
     break;
   case HOLD_JOB:
-    s_hold_job(s, m.jobid, user);
+    s_hold_job(s, m.jobid, user, &auth);
     close(s);
     remove_connection(index);
     break;
   case CONT_JOB:
-    s_cont_job(s, m.jobid, user);
+    s_cont_job(s, m.jobid, user, &auth);
     close(s);
     remove_connection(index);
     break;
   case REQUEUE_JOB:
-    s_requeue_job(s, m.jobid, user);
+    s_requeue_job(s, m.jobid, user, &auth);
     close(s);
     remove_connection(index);
     break;
@@ -703,14 +745,14 @@ static enum Break client_read(int index) {
     if (user == USER(0)) {
       if (m.jobid != 0) {
         struct User *target = find_user_by_uid((uid_t)m.jobid);
-        s_suspend_user(s, target);
+        s_suspend_user(s, target, user, &auth);
         s_user_status(s, target);
       } else {
-        s_suspend_user_all(s);
+        s_suspend_user_all(s, user, &auth);
         s_user_status_all(s);
       }
     } else {
-      s_suspend_user(s, user);
+      s_suspend_user(s, user, user, &auth);
       s_user_status(s, user);
     }
     close(s);
@@ -720,14 +762,14 @@ static enum Break client_read(int index) {
     if (user == USER(0)) {
       if (m.jobid != 0) {
         struct User *target = find_user_by_uid((uid_t)m.jobid);
-        s_resume_user(s, target);
+        s_resume_user(s, target, user, &auth);
         s_user_status(s, target);
       } else {
-        s_resume_user_all(s);
+        s_resume_user_all(s, user, &auth);
         s_user_status_all(s);
       }
     } else {
-      s_resume_user(s, user);
+      s_resume_user(s, user, user, &auth);
       s_user_status(s, user);
     }
     close(s);
@@ -791,8 +833,8 @@ static enum Break client_read(int index) {
       free(buffer);
   } break;
   case KILL_ALL:
-      s_kill_all_jobs(s, user);
-      s_remove_all_queues(user);
+      s_kill_all_jobs(s, user, &auth);
+      s_remove_all_queues(user, &auth);
       /* TODO to remove the queued jobs
       for (int i = 0; i < nconnections; i++) {
         client_cs[].hasjob = 0;
@@ -801,7 +843,7 @@ static enum Break client_read(int index) {
       */
   case LIST:
     term_width = clamp_term_width(m.u.list.term_width);
-    s_list(s, user, m.u.list.list_format, m.jobid);
+    s_list(s, user, m.u.list.list_format, m.jobid, &auth);
 
     /* We must actively close, meaning End of Lines */
     close(s);
@@ -809,7 +851,7 @@ static enum Break client_read(int index) {
     break;
   case LIST_ALL:
     term_width = clamp_term_width(m.u.list.term_width);
-    s_list(s, 0, m.u.list.list_format, m.jobid); // list all
+    s_list(s, 0, m.u.list.list_format, m.jobid, &auth); // list all
 
     /* We must actively close, meaning End of Lines */
     close(s);
@@ -939,15 +981,15 @@ static enum Break client_read(int index) {
     break;
   }
   case CLEAR_FINISHED:
-    s_clear_finished(user);
+    s_clear_finished(user, &auth);
     break;
   case ASK_OUTPUT:
-    s_send_output(s, m.jobid);
+    s_send_output(s, m.jobid, user, &auth, m.auth.for_kill);
     break;
   case REMOVEJOB: {
     int went_ok;
     /* Will update the jobid. If it's -1, will set the jobid found */
-    went_ok = s_remove_job(s, &m.jobid, user);
+    went_ok = s_remove_job(s, &m.jobid, user, &auth);
     if (went_ok) {
       int i;
       for (i = 0; i < nconnections; ++i) {
@@ -971,12 +1013,12 @@ static enum Break client_read(int index) {
     s_wait_running_job(s, m.jobid);
     break;
   case COUNT_RUNNING:
-    s_count_running_jobs(s, user);
+    s_count_running_jobs(s, user, &auth);
     break;
   case URGENT: {
     struct User *job_user = s_get_job_user(m.jobid);
     if (user == USER(0) || user == job_user) {
-      s_move_urgent(s, m.jobid);
+      s_move_urgent(s, m.jobid, user, &auth);
     }
     if (jobsort_flag)
       s_sort_jobs();
@@ -995,12 +1037,12 @@ static enum Break client_read(int index) {
     break;
   case SWAP_JOBS:
     if (user == USER(0)) {
-      s_swap_jobs(s, m.u.swap.jobid1, m.u.swap.jobid2);
+      s_swap_jobs(s, m.u.swap.jobid1, m.u.swap.jobid2, user, &auth);
     } else {
       struct User *job1_user = s_get_job_user(m.u.swap.jobid1);
       struct User *job2_user = s_get_job_user(m.u.swap.jobid2);
       if (user == job1_user && user == job2_user) {
-        s_swap_jobs(s, m.u.swap.jobid1, m.u.swap.jobid2);
+        s_swap_jobs(s, m.u.swap.jobid1, m.u.swap.jobid2, user, &auth);
       }
     }
     if (jobsort_flag)
@@ -1050,6 +1092,52 @@ static enum Break client_read(int index) {
   case GET_VERSION:
     s_send_version(s);
     break;
+  case GET_CREDENTIAL: {
+    /* Only ever reveal the caller's own credential (SO_PEERCRED decides who
+     * the caller is); this is a usability helper for the auto-generated
+     * "user:<name>" value, not an authentication bypass. */
+    char line[LT_CREDENTIAL_MAX + 16];
+    if (user == NULL)
+      snprintf(line, sizeof(line), "Error: unknown user\n");
+    else
+      snprintf(line, sizeof(line), "%s\n", user->credential);
+    send_list_line(s, line);
+    close(s);
+    remove_connection(index);
+    break;
+  }
+  case UNLOCK_TAG: {
+    /* Standalone action: its only effect is removing the job's work-tree tag.
+     * It is not a bypass for pause/kill/... (those are rejected in the CLI if
+     * combined with --unlock-tag). */
+    struct Job *jp = get_job(m.jobid);
+    char line[256];
+    char err[256];
+    if (jp == NULL) {
+      snprintf(line, sizeof(line), "Error: cannot find job [%d]\n", m.jobid);
+    } else if (!work_tree_clear_allowed(user, &auth, err, sizeof(err))) {
+      snprintf(line, sizeof(line), "%s", err);
+    } else if (!work_tree_job_has_tag(jp)) {
+      snprintf(line, sizeof(line), "Job [%d] has no work-tree tag.\n",
+               m.jobid);
+    } else if (set_work_tree_DB(jp->jobid,
+                                findjob(jp->jobid) != NULL ? "Jobs"
+                                                          : "Finished",
+                                "") != 0) {
+      snprintf(line, sizeof(line),
+               "Error: cannot persist the work-tree change for job [%d].\n",
+               m.jobid);
+    } else {
+      free(jp->work_tree);
+      jp->work_tree = NULL;
+      snprintf(line, sizeof(line), "Removed work-tree tag from job [%d].\n",
+               m.jobid);
+    }
+    send_list_line(s, line);
+    close(s);
+    remove_connection(index);
+    break;
+  }
   default:
     /* Command not supported */
     /* On unknown message, we close the client,

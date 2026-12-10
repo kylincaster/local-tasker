@@ -105,6 +105,9 @@ void read_user_file(const char *path) {
   if (rooth != NULL) {
     rooth->max_slots = rl->slots;
     rooth->max_wall_time = rl->max_wall_time;
+    snprintf(rooth->credential, sizeof(rooth->credential), "%s",
+             rl->credential);
+    work_tree_user_defaults(rooth);
   }
 
   for (int i = 0; i < config_user_limit_count(); i++) {
@@ -134,6 +137,8 @@ void read_user_file(const char *path) {
     }
     u->max_slots = lim->slots;
     u->max_wall_time = lim->max_wall_time;
+    snprintf(u->credential, sizeof(u->credential), "%s", lim->credential);
+    work_tree_user_defaults(u);
   }
 }
 

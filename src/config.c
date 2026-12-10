@@ -292,6 +292,17 @@ static void set_user_limit(const char *user, const char *key,
                  path, lineno, key, user);
   }
 
+  /* The credential is a string, not an integer, and is deliberately not
+   * inherited from [user:root]: every Linux user gets an independent one. */
+  if (strcmp(key, "credential") == 0) {
+    if (!work_tree_credential_valid(val))
+      config_fatal("%s:%d: [user:%s] credential must be 1..%d bytes without "
+                   "control characters",
+                   path, lineno, user, LT_CREDENTIAL_MAX - 1);
+    snprintf(u->credential, sizeof(u->credential), "%s", val);
+    return;
+  }
+
   if (parse_pos_int(val, &v) != 0)
     config_fatal("%s:%d: [user:%s] %s must be a positive integer (got '%s')",
                  path, lineno, user, key, val);

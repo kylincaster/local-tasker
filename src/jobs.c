@@ -117,6 +117,7 @@ void destroy_job(struct Job *p) {
         pinfo_free(&p->info);
         free(p->depend_on);
         free(p->label);
+        free(p->work_tree);
         free(p);
     }
 }
@@ -617,27 +618,52 @@ static void add_notify_errorlevel_to(struct Job *job, int jobid) {
     job->notify_errorlevel_to[job->notify_errorlevel_to_size - 1] = jobid;
 }
 
-void s_kill_all_jobs(int s, struct User *user) {
-    s_count_running_jobs(s, user);
+void s_kill_all_jobs(int s, struct User *user,
+                     const struct WorkTreeAuth *auth) {
+    /* The announced count and the PID list must agree, so both are built from
+     * the same work-tree permission test (a bulk kill must not reach into a
+     * tree that an individual `-k` would refuse). */
+    int count = 0;
+    size_t i;
+    size_t n = vec_size(&active_jobs);
+    char err[256];
+    struct Msg m = default_msg();
+
+    for (i = 0; i < n; i++) {
+        struct Job *p = (struct Job *)vec_get(&active_jobs, i);
+        if (p->state == RUNNING && (user == USER(0) || p->user == user)
+            && work_tree_job_allowed(p, user, auth, err, sizeof(err)))
+            count++;
+    }
+
+    m.type = COUNT_RUNNING;
+    m.u.count_running = count;
+    send_msg(s, &m);
 
     /* send running job PIDs */
-    size_t n = vec_size(&active_jobs);
-    for (size_t i = 0; i < n; i++) {
+    for (i = 0; i < n; i++) {
         struct Job *p = (struct Job *)vec_get(&active_jobs, i);
-        if (p->state == RUNNING && (user == USER(0) || p->user == user)) {
+        if (p->state == RUNNING && (user == USER(0) || p->user == user)
+            && work_tree_job_allowed(p, user, auth, err, sizeof(err))) {
             send(s, &p->pid, sizeof(int), 0);
         }
     }
 }
 
-void s_count_running_jobs(int s, struct User *user) {
+void s_count_running_jobs(int s, struct User *user,
+                          const struct WorkTreeAuth *auth) {
     int count = 0;
     size_t n = vec_size(&active_jobs);
     struct Msg m = default_msg();
+    /* -R is a read-only count: it follows list visibility (all jobs by
+     * default, filtered only by an explicit --work-tree), not the permission
+     * rules used by operations. */
+    const char *filter = work_tree_list_filter(auth);
 
     for (size_t i = 0; i < n; i++) {
         struct Job *p = (struct Job *)vec_get(&active_jobs, i);
-        if (p->state == RUNNING && (user == USER(0) || p->user == user))
+        if (p->state == RUNNING && (user == USER(0) || p->user == user)
+            && work_tree_list_visible(p, filter))
             ++count;
     }
 
@@ -843,6 +869,17 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
 
     struct Job *p = NULL;
     int res;
+
+    /* Never trust the client: the tag arrives in a fixed-size field and must
+     * be NUL-terminated, non-empty if present and free of control characters.
+     * An invalid tag rejects the submission instead of creating a half job. */
+    if (strnlen(m->auth.work_tree, sizeof(m->auth.work_tree))
+            == sizeof(m->auth.work_tree)
+        || !work_tree_tag_valid(m->auth.work_tree)) {
+        snprintf(buff, sizeof(buff), "Error: invalid --work-tree tag\n");
+        send_list_line(s, buff);
+        return -1;
+    }
     // int waitjob_flag = 0; // 0 for newjob, 1 for WAIT and 2 for DELINK
     if (m->jobid != 0) {
         p = findjob(m->jobid);
@@ -864,7 +901,36 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
                 send_list_line(s, buff);
                 return -1;
             }
+
+            /* A relink (-J <id>) must not be usable to take over another
+             * user's job, nor a job protected by a work-tree tag. The owner
+             * has to pass the matching --work-tree again. */
+            if (p->user != NULL && p->user != user) {
+                snprintf(buff, sizeof(buff),
+                         "Error: jobid %d belongs to another user\n", m->jobid);
+                send_list_line(s, buff);
+                return -1;
+            }
+            if (work_tree_tag_is_set(p->work_tree)
+                && !(work_tree_tag_is_set(m->auth.work_tree)
+                     && strcmp(p->work_tree, m->auth.work_tree) == 0)) {
+                snprintf(buff, sizeof(buff),
+                         "Error: jobid %d is work-tree protected\n", m->jobid);
+                send_list_line(s, buff);
+                return -1;
+            }
         }
+    }
+
+    /* A finished job ID must not be silently re-created as a new active job:
+     * that would make one ID refer to two different jobs (and the finished
+     * record, possibly work-tree protected, could be shadowed in listings). */
+    if (p == NULL && m->jobid != 0 && find_finished_job(m->jobid) != NULL) {
+        snprintf(buff, sizeof(buff),
+                 "Error: jobid %d already exists and is not available\n",
+                 m->jobid);
+        send_list_line(s, buff);
+        return -1;
     }
 
     if (p == NULL) {
@@ -886,6 +952,15 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
     // save the user and record the number of waiting jobs
     p->user = user;
     p->client_socket = s;
+    /* Assign the work-tree tag. On a reconnect/relink of an existing tagged
+     * job the client sends no tag (it never learns it), so keep the stored one
+     * instead of wiping it. */
+    if (m->auth.work_tree[0] != '\0') {
+        free(p->work_tree);
+        p->work_tree = strdup(m->auth.work_tree);
+        if (p->work_tree == NULL)
+            error("Cannot allocate memory for the work-tree tag");
+    }
     /* Normalise before any quota check, queue/busy accounting or DB insert:
        a slot-less job would satisfy every `busy + n > max` comparison and thus
        silently bypass the per-user limit. */
@@ -1468,13 +1543,15 @@ void s_read_sqlite() {
     free(jobs_DB);
 }
 
-void s_clear_finished(struct User *user) {
+void s_clear_finished(struct User *user, const struct WorkTreeAuth *auth) {
     size_t n = vec_size(&finished_jobs);
+    char err[256];
     /* Iterate backwards so removals don't shift unvisited indices */
     for (size_t i = n; i > 0; i--) {
         size_t idx = i - 1;
         struct Job *p = (struct Job *)vec_get(&finished_jobs, idx);
-        if (p->user == user || user == USER(0)) {
+        if ((p->user == user || user == USER(0))
+            && work_tree_job_allowed(p, user, auth, err, sizeof(err))) {
             delete_DB(p->jobid, "Finished");
             vec_remove(&finished_jobs, idx);
             destroy_job(p);
@@ -1608,11 +1685,13 @@ static void s_send_removejob_nok(int s, char const *msg) {
     send_bytes(s, msg, m.u.size);
 }
 
-int s_remove_job(int s, int *jobid, struct User *client) {
+int s_remove_job(int s, int *jobid, struct User *client,
+                 const struct WorkTreeAuth *auth) {
     struct Job *p = 0;
     struct Msg m = default_msg();
     int in_active = 1; /* 1 = active_jobs, 0 = finished_jobs */
     int remove_idx = -1;
+    char wterr[256];
 
     if (client == NULL) {
         snprintf(buff, 255, "invalid user in job removal.\n");
@@ -1656,6 +1735,18 @@ int s_remove_job(int s, int *jobid, struct User *client) {
             snprintf(buff, 255, "The job %i is not in queue.\n", *jobid);
         }
         s_send_removejob_nok(s, buff);
+        return 0;
+    }
+
+    /* The work-tree boundary is enforced here, in the scheduler core, so every
+     * removal path (including -r without an id) goes through the same check.
+     * REMOVEJOB_NOK is printed by the client with an "Error: " prefix, so drop
+     * the one the shared helper adds to avoid "Error: Error: ...". */
+    if (!work_tree_job_allowed(p, client, auth, wterr, sizeof(wterr))) {
+        const char *msg = wterr;
+        if (strncmp(msg, "Error: ", 7) == 0)
+            msg += 7;
+        s_send_removejob_nok(s, msg);
         return 0;
     }
 
@@ -1806,8 +1897,10 @@ void s_get_max_slots(int s) {
 }
 
 /* move jobid upto the top of list */
-void s_move_urgent(int s, int jobid) {
+void s_move_urgent(int s, int jobid, struct User *user,
+                   const struct WorkTreeAuth *auth) {
     struct Job *p = 0;
+    char wterr[256];
 
     if (jobid == -1) {
         size_t an = vec_size(&active_jobs);
@@ -1820,6 +1913,11 @@ void s_move_urgent(int s, int jobid) {
     if (p == 0 || vec_size(&active_jobs) == 0) {
         snprintf(buff, 255, "The job %i cannot be urged.\n", jobid);
         send_list_line(s, buff);
+        return;
+    }
+
+    if (!work_tree_job_allowed(p, user, auth, wterr, sizeof(wterr))) {
+        send_list_line(s, wterr);
         return;
     }
 
@@ -1841,9 +1939,11 @@ void s_move_urgent(int s, int jobid) {
     }
 }
 
-void s_swap_jobs(int s, int jobid1, int jobid2) {
+void s_swap_jobs(int s, int jobid1, int jobid2, struct User *user,
+                 const struct WorkTreeAuth *auth) {
     int idx1 = findjob_idx(jobid1);
     int idx2 = findjob_idx(jobid2);
+    char wterr[256];
 
     if (idx1 < 0 || idx2 < 0) {
         snprintf(buff, 255, "The jobs %i and %i cannot be swapped.\n", jobid1, jobid2);
@@ -1853,6 +1953,15 @@ void s_swap_jobs(int s, int jobid1, int jobid2) {
 
     struct Job *p1 = (struct Job *)vec_get(&active_jobs, (size_t)idx1);
     struct Job *p2 = (struct Job *)vec_get(&active_jobs, (size_t)idx2);
+
+    /* Swapping reorders the queue: both jobs must be inside the caller's
+     * work-tree boundary, not just one of them. */
+    if (!work_tree_job_allowed(p1, user, auth, wterr, sizeof(wterr))
+        || !work_tree_job_allowed(p2, user, auth, wterr, sizeof(wterr))) {
+        send_list_line(s, wterr);
+        return;
+    }
+
     vec_set(&active_jobs, (size_t)idx1, p2);
     vec_set(&active_jobs, (size_t)idx2, p1);
     swap_DB(jobid1, jobid2);

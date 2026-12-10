@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 #include "vec.h"
+#include "worktree.h"
 
 #define USER_NAME_WIDTH 256
 #define USER_MAX 100
@@ -26,6 +27,10 @@ struct User {
     int jobs;
     int queue;
     int locked;
+    /* --unlock-tag credential for this Linux user. Configured in config.ini,
+     * or the auto-generated "user:<name>" fallback from
+     * work_tree_user_defaults(). */
+    char credential[LT_CREDENTIAL_MAX];
 };
 
 extern vec_t users_vec;

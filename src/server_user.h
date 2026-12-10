@@ -13,13 +13,20 @@ void s_user_status_all(int s);
 void s_user_status(int s, struct User *user);
 void s_refresh_users(int s);
 struct User *s_get_job_user(int jobid);
-void s_suspend_user_all(int s);
-void s_suspend_user(int s, struct User *user);
-void s_resume_user(int s, struct User *user);
-void s_resume_user_all(int s);
-void s_hold_job(int s, int jobid, struct User *user);
-void s_cont_job(int s, int jobid, struct User *user);
-void s_requeue_job(int s, int jobid, struct User *user);
+void s_suspend_user_all(int s, struct User *actor,
+                        const struct WorkTreeAuth *auth);
+void s_suspend_user(int s, struct User *target, struct User *actor,
+                    const struct WorkTreeAuth *auth);
+void s_resume_user(int s, struct User *target, struct User *actor,
+                   const struct WorkTreeAuth *auth);
+void s_resume_user_all(int s, struct User *actor,
+                       const struct WorkTreeAuth *auth);
+void s_hold_job(int s, int jobid, struct User *user,
+                const struct WorkTreeAuth *auth);
+void s_cont_job(int s, int jobid, struct User *user,
+                const struct WorkTreeAuth *auth);
+void s_requeue_job(int s, int jobid, struct User *user,
+                   const struct WorkTreeAuth *auth);
 void s_lock_server(int s, struct User *user);
 void s_unlock_server(int s, struct User *user);
 int s_check_locker(struct User *user);

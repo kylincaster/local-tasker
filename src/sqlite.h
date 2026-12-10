@@ -26,5 +26,7 @@ int init_jobids_DB(int value);
 int set_jobids_DB(int value);
 int get_jobids_DB(void);
 int set_state_DB(int jobid, int state);
+/* Persist one job's work-tree tag ("" clears it). */
+int set_work_tree_DB(int jobid, const char *table, const char *work_tree);
 
 #endif /* SQLITE_H */

@@ -76,24 +76,29 @@ void s_refresh_users(int s) {
   s_update_slots_usage();
 }
 
-void s_suspend_user_all(int s) {
+void s_suspend_user_all(int s, struct User *actor,
+                        const struct WorkTreeAuth *auth) {
   for (int i = 1; i < (int)vec_size(&users_vec); i++)
-    s_suspend_user(s, USER(i));
+    s_suspend_user(s, USER(i), actor, auth);
 }
 
-void s_resume_user_all(int s) {
+void s_resume_user_all(int s, struct User *actor,
+                       const struct WorkTreeAuth *auth) {
   for (int i = 1; i < (int)vec_size(&users_vec); i++)
-    s_resume_user(s, USER(i));
+    s_resume_user(s, USER(i), actor, auth);
 }
 
-void s_resume_user(int s, struct User *u) {
+void s_resume_user(int s, struct User *u, struct User *actor,
+                   const struct WorkTreeAuth *auth) {
   u->max_slots = abs(u->max_slots);
   u->locked = 0;
 
   size_t n = vec_size(&active_jobs);
+  char wterr[256];
   for (size_t i = 0; i < n; i++) {
     struct Job *p = (struct Job *)vec_get(&active_jobs, i);
-    if (p->user == u && p->state == PAUSE) {
+    if (p->user == u && p->state == PAUSE
+        && work_tree_job_allowed(p, actor, auth, wterr, sizeof(wterr))) {
       if (p->pid != 0) config_running(p);
     }
   }
@@ -101,14 +106,17 @@ void s_resume_user(int s, struct User *u) {
   send_list_line(s, buff);
 }
 
-void s_suspend_user(int s, struct User *u) {
+void s_suspend_user(int s, struct User *u, struct User *actor,
+                    const struct WorkTreeAuth *auth) {
   u->max_slots = -abs(u->max_slots);
   u->locked = 1;
 
   size_t n = vec_size(&active_jobs);
+  char wterr[256];
   for (size_t i = 0; i < n; i++) {
     struct Job *p = (struct Job *)vec_get(&active_jobs, i);
-    if (p->user == u && p->state == RUNNING) {
+    if (p->user == u && p->state == RUNNING
+        && work_tree_job_allowed(p, actor, auth, wterr, sizeof(wterr))) {
       if (p->pid != 0) {
         safe_pause_job(p);
         p->state = PAUSE;
@@ -207,7 +215,9 @@ static void s_unlock_queue(struct Job *p) {
   }
 }
 
-void s_hold_job(int s, int jobid, struct User *u) {
+void s_hold_job(int s, int jobid, struct User *u,
+                const struct WorkTreeAuth *auth) {
+  char wterr[256];
   if (u->max_slots < 0) {
     snprintf(buff, 255, "Error: The owner `%s` is locked\n", u->name);
     send_list_line(s, buff);
@@ -217,6 +227,13 @@ void s_hold_job(int s, int jobid, struct User *u) {
   if (p == 0) {
     snprintf(buff, 255, "Error: cannot find job [%d]\n", jobid);
     send_list_line(s, buff);
+    return;
+  }
+
+  /* Work-tree permission is checked in the scheduler, before any state or
+   * ownership branch, so no pause path can skip it. */
+  if (!work_tree_job_allowed(p, u, auth, wterr, sizeof(wterr))) {
+    send_list_line(s, wterr);
     return;
   }
 
@@ -276,7 +293,9 @@ void s_hold_job(int s, int jobid, struct User *u) {
   send_list_line(s, buff);
 }
 
-void s_cont_job(int s, int jobid, struct User *u) {
+void s_cont_job(int s, int jobid, struct User *u,
+                const struct WorkTreeAuth *auth) {
+  char wterr[256];
   s_update_slots_usage();
   if (u->max_slots < 0) {
     snprintf(buff, 255, "Error: The owner `%s` is locked\n", u->name);
@@ -287,6 +306,11 @@ void s_cont_job(int s, int jobid, struct User *u) {
   if (p == 0) {
     snprintf(buff, 255, "Error: cannot find job [%d]\n", jobid);
     send_list_line(s, buff);
+    return;
+  }
+
+  if (!work_tree_job_allowed(p, u, auth, wterr, sizeof(wterr))) {
+    send_list_line(s, wterr);
     return;
   }
 
@@ -339,7 +363,9 @@ void s_cont_job(int s, int jobid, struct User *u) {
   send_list_line(s, buff);
 }
 
-void s_requeue_job(int s, int jobid, struct User *u) {
+void s_requeue_job(int s, int jobid, struct User *u,
+                   const struct WorkTreeAuth *auth) {
+  char wterr[256];
   struct Job *p = findjob(jobid);
   if (p == NULL) {
     snprintf(buff, 255, "Error: cannot find job [%d]\n", jobid);
@@ -349,6 +375,10 @@ void s_requeue_job(int s, int jobid, struct User *u) {
   if (p->user != u && u->uid != 0) {
     snprintf(buff, 255, "Error: job [%d] belongs to another user\n", jobid);
     send_list_line(s, buff);
+    return;
+  }
+  if (!work_tree_job_allowed(p, u, auth, wterr, sizeof(wterr))) {
+    send_list_line(s, wterr);
     return;
   }
   if (p->state != RUNNING && p->state != PAUSE) {

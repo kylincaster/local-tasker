@@ -101,7 +101,7 @@ char *joblist_headers() {
 
   line = malloc(320);
   snprintf(line, 320,
-           "[%s]\n%-4s %-9s %-6s %-7s %-10s %7s  %-20s  Log [run=%i/%i %.2f%%] %s\n",
+           "[%s]\n%-5s %-9s %-6s %-7s %-10s %7s  %-20s  Log [run=%i/%i %.2f%%] %s\n",
            lt_service_name(),
            "ID", "State", "Proc.", "User", "Label", "Time", "Command",
            busy_slots, max_slots, 100.0 * busy_slots / max_slots, extra);
@@ -109,6 +109,15 @@ char *joblist_headers() {
 }
 
 static int max(int a, int b) { return a > b ? a : b; }
+
+/* The list marks a work-tree-tagged job with a trailing '#'. The value of the
+ * tag is never shown: it is a permission token, not a label. */
+static void format_job_id(const struct Job *p, char *buf, size_t size) {
+  if (work_tree_job_has_tag(p))
+    snprintf(buf, size, "%d#", p->jobid);
+  else
+    snprintf(buf, size, "%d", p->jobid);
+}
 
 /* The user-facing state name lives in jobs.c so that -l, -s, -i and the JSON
  * export all agree: a FINISHED job with a non-zero exit status is "failed". */
@@ -219,7 +228,9 @@ static char *print_noresult(const struct Job *p) {
   char dependstr[1024] = "[]";
   int cmd_len;
   char *cmd;
+  char jobid_buf[24];
   jobstate = jstate2string(p->state);
+  format_job_id(p, jobid_buf, sizeof(jobid_buf));
 
   if (p->state == RUNNING) {
     if (p->pid == 0) {
@@ -288,13 +299,13 @@ static char *print_noresult(const struct Job *p) {
   cmd = shorten(cmd_src, cmd_len);
   if (p->label) {
     char *label = shorten(p->label, 10); 
-    snprintf(line, maxlen, "%-4i %-9s %-6i %-7s %-10s %6.2f%s  %-21s | %s\n",
-             p->jobid, jobstate, p->num_slots, uname, label, r.value, buf, cmd,
+    snprintf(line, maxlen, "%-5s %-9s %-6i %-7s %-10s %6.2f%s  %-21s | %s\n",
+             jobid_buf, jobstate, p->num_slots, uname, label, r.value, buf, cmd,
              output_filename);
     free(label);
   } else {
-    snprintf(line, maxlen, "%-4i %-9s %-6i %-7s %-10s %6.2f%s  %-21s | %s\n",
-             p->jobid, jobstate, p->num_slots, uname, "(..)", r.value, buf, cmd,
+    snprintf(line, maxlen, "%-5s %-9s %-6i %-7s %-10s %6.2f%s  %-21s | %s\n",
+             jobid_buf, jobstate, p->num_slots, uname, "(..)", r.value, buf, cmd,
              output_filename);
   }
   free(cmd);
@@ -316,8 +327,10 @@ static char *print_result(const struct Job *p) {
 
   time_repr_t r = format_time(real_sec);
   int cmd_len;
+  char jobid_buf[24];
 
   jobstate = jstate2string_result(p);
+  format_job_id(p, jobid_buf, sizeof(jobid_buf));
   output_filename = ofilename_shown(p);
 
   char *uname = (p->user != NULL)
@@ -342,14 +355,14 @@ static char *print_result(const struct Job *p) {
   cmd = shorten(cmd_src, cmd_len);
   if (p->label) {
     char *label = shorten(p->label, 10);
-    snprintf(line, maxlen, "%-4i %-9s %-6i %-7s %-10s %6.2f%c  %-21s | %s\n",
-             p->jobid, jobstate, p->num_slots, uname, label, r.value, r.unit, cmd,
-             output_filename);
+    snprintf(line, maxlen, "%-5s %-9s %-6i %-7s %-10s %6.2f%c  %-21s | %s\n",
+             jobid_buf, jobstate, p->num_slots, uname, label, r.value, r.unit,
+             cmd, output_filename);
     free(label);
   } else {
-    snprintf(line, maxlen, "%-4i %-9s %-6i %-7s %-10s %6.2f%c  %-21s | %s\n",
-             p->jobid, jobstate, p->num_slots, uname, "(..)", r.value, r.unit, cmd,
-             output_filename);
+    snprintf(line, maxlen, "%-5s %-9s %-6i %-7s %-10s %6.2f%c  %-21s | %s\n",
+             jobid_buf, jobstate, p->num_slots, uname, "(..)", r.value, r.unit,
+             cmd, output_filename);
   }
   free(cmd);
 
@@ -363,10 +376,12 @@ static char *plainprint_noresult(const struct Job *p) {
   char *line;
   /* 20 chars should suffice for a string like "[int,int,..]&& " */
   char dependstr[256] = "[]&&";
+  char jobid_buf[24];
 
   jobstate = jstate2string(p->state);
   if (p->schedule_time > 0 && p->state == QUEUED)
       jobstate = "Wait   ";
+  format_job_id(p, jobid_buf, sizeof(jobid_buf));
   output_filename = ofilename_shown(p);
   char *uname = (p->user != NULL)
                     ? p->user->name : "???";
@@ -409,8 +424,8 @@ static char *plainprint_noresult(const struct Job *p) {
     }
     */
   
-  snprintf(line, maxlen, "%i\t%s\t%d\t%s\t%s\t%i\t%.2f%s\t%s\t%s\t%s\n", 
-    p->jobid, jobstate, p->num_slots, uname, label,
+  snprintf(line, maxlen, "%s\t%s\t%d\t%s\t%s\t%i\t%.2f%s\t%s\t%s\t%s\n",
+    jobid_buf, jobstate, p->num_slots, uname, label,
     p->result.errorlevel, r.value, buf, cmd,
     dependstr, output_filename);
 
@@ -431,8 +446,10 @@ static char *plainprint_result(const struct Job *p) {
     real_sec = p->info.end_time - p->info.start_time; // TODO
   }
   time_repr_t r = format_time(real_sec);
+  char jobid_buf[24];
 
   jobstate = jstate2string_result(p);
+  format_job_id(p, jobid_buf, sizeof(jobid_buf));
   output_filename = ofilename_shown(p);
 
   char *uname = (p->user != NULL) ? p->user->name : "???";
@@ -456,8 +473,8 @@ static char *plainprint_result(const struct Job *p) {
   if (line == NULL)
     error("Malloc for %i failed.\n", maxlen);
 
-  snprintf(line, maxlen, "%i\t%s\t%d\t%s\t%s\t%i\t%.2f%c\t%s\t%s\t%s\n", 
-    p->jobid, jobstate, p->num_slots, uname, label,
+  snprintf(line, maxlen, "%s\t%s\t%d\t%s\t%s\t%i\t%.2f%c\t%s\t%s\t%s\n",
+    jobid_buf, jobstate, p->num_slots, uname, label,
     p->result.errorlevel, r.value, r.unit, cmd,
     dependstr, output_filename);
   return line;

@@ -161,6 +161,12 @@ static struct option longOptions[] = {
     {"at", required_argument, NULL, 0},
     {"on-finish", required_argument, NULL, 0},
     {"start-service", no_argument, NULL, 0},
+    {"work-tree", required_argument, NULL, 0},
+    /* optional_argument: root may write --unlock-tag alone; a non-root user
+     * supplies the credential as --unlock-tag=<credential> (see the check
+     * after option parsing). */
+    {"unlock-tag", optional_argument, NULL, 0},
+    {"show-credential", no_argument, NULL, 0},
     {NULL, 0, NULL, 0}};
 
 void parse_opts(int argc, char **argv) {
@@ -261,6 +267,26 @@ void parse_opts(int argc, char **argv) {
         command_line.n_retry = str2int64(optarg);
         if (command_line.n_retry < 0)
           command_line.n_retry = 0;
+      } else if (strcmp(longOptions[optionIdx].name, "work-tree") == 0) {
+        if (optarg == NULL || optarg[0] == '\0'
+            || !work_tree_tag_valid(optarg)) {
+          error("Error: invalid --work-tree tag '%s' (1..%d bytes, no "
+                "whitespace or control characters).\n",
+                optarg != NULL ? optarg : "", LT_WORK_TREE_MAX - 1);
+        }
+        command_line.work_tree = optarg;
+      } else if (strcmp(longOptions[optionIdx].name, "unlock-tag") == 0) {
+        /* Standalone action: refuse to combine it with another command. If
+         * --unlock-tag comes first, the other action overwrites `request` and
+         * the post-parse check catches it. */
+        if (command_line.request != c_LIST)
+          error("Error: --unlock-tag is a standalone command and cannot be "
+                "combined with other actions.\n");
+        command_line.request = c_UNLOCK_TAG;
+        command_line.unlock_tag = 1;
+        command_line.unlock_credential = optarg;
+      } else if (strcmp(longOptions[optionIdx].name, "show-credential") == 0) {
+        command_line.request = c_SHOW_CREDENTIAL;
       } else {
         error("Error: invalid option %s", longOptions[optionIdx].name);
       }
@@ -552,6 +578,42 @@ void parse_opts(int argc, char **argv) {
     
   }
 
+  /* --unlock-tag is a standalone command: it only removes the job's work-tree
+   * tag, so it must not be mixed with --pause/-r/-k/... */
+  if (command_line.unlock_tag && command_line.request != c_UNLOCK_TAG) {
+    error("Error: --unlock-tag is a standalone command and cannot be combined "
+          "with other actions.\n");
+  }
+  if (command_line.request == c_UNLOCK_TAG) {
+    /* The job id is the positional argument:
+     *   local-tasker --unlock-tag <jobid>                  (root)
+     *   local-tasker --unlock-tag=<credential> <jobid>     (other users) */
+    if (optind < argc) {
+      command_line.jobid = str2int64(argv[optind]);
+      optind++;
+    }
+    if (optind < argc) {
+      error("Error: --unlock-tag takes exactly one job id (unexpected '%s').\n",
+            argv[optind]);
+    }
+    if (command_line.jobid <= 0) {
+      error("Error: --unlock-tag requires a job id, for example:\n"
+            "       local-tasker --unlock-tag <jobid>\n");
+    }
+    if (getuid() != 0
+        && (command_line.unlock_credential == NULL
+            || command_line.unlock_credential[0] == '\0')) {
+      error("Error: --unlock-tag requires your credential: "
+            "local-tasker --unlock-tag=<credential> <jobid>\n"
+            "       `local-tasker --show-credential` prints it.\n");
+    }
+  }
+  if (command_line.unlock_credential != NULL
+      && !work_tree_credential_valid(command_line.unlock_credential)) {
+    error("Error: invalid --unlock-tag credential (1..%d bytes, no control "
+          "characters).\n", LT_CREDENTIAL_MAX - 1);
+  }
+
   command_line.linux_cmd = charArray_string(argc, argv);
 
   if (command_line.request != c_SHOW_HELP &&
@@ -628,6 +690,12 @@ static void print_help(const char *cmd) {
   printf("  --pause [id]                Pause specified job\n");
   printf("  --cont [id]                 Resume paused job\n");
   printf("  --requeue [id]              Requeue a running/paused job (move to tail)\n");
+  printf("  --work-tree [tag]           Submit/list/operate inside this work-tree\n");
+  printf("                              (list without it shows every job)\n");
+  printf("  --unlock-tag[=credential] <id>\n");
+  printf("                              Remove the job's work-tree tag (standalone;\n");
+  printf("                              root may omit the credential)\n");
+  printf("  --show-credential           Print this user's --unlock-tag credential\n");
   printf("  --suspend [user]            Pause tasks and lock account\n");
   printf("  --resume [user]             Resume tasks and unlock account\n");
   printf("  --lock-lt                   Lock server (%d sec; root no timeout)\n", DEFAULT_USER_LOCK_TIME);
@@ -652,7 +720,7 @@ static void print_help(const char *cmd) {
   printf("  -X              Reload user config (root only, max %d users)\n", USER_MAX);
   printf("  -K              Stop server (root only)\n");
   printf("  -C              Clear finished jobs\n");
-  printf("  -l              Show job list (default)\n");
+  printf("  -l              Show job list (default; id# = work-tree tagged)\n");
   printf("  -S [num]        Get/set max slots (root only)\n");
   printf("  -t [id]         Tail last 10 lines\n");
   printf("  -c [id]         Show complete output\n");
@@ -1104,6 +1172,18 @@ int main(int argc, char **argv) {
     if (!command_line.need_server)
       error("The command %i needs the server", command_line.request);
     printf("%i\n", c_find_pid(command_line.taskpid, 1 /* deep search */));
+    break;
+  case c_SHOW_CREDENTIAL:
+    if (!command_line.need_server)
+      error("The command %i needs the server", command_line.request);
+    c_show_credential();
+    c_wait_server_lines();
+    break;
+  case c_UNLOCK_TAG:
+    if (!command_line.need_server)
+      error("The command %i needs the server", command_line.request);
+    c_unlock_job_tag(command_line.jobid);
+    c_wait_server_lines();
     break;
   }
 

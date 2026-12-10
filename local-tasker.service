@@ -1,9 +1,9 @@
 [Unit]
-Description=LocalTasker server
+Description=local-tasker
 After=syslog.target
 
 [Service]
-ExecStart=/usr/local/bin/local-taskerhub --daemon
+ExecStart=/usr/local/sbin/local-taskerhub --only-daemon --config ./config.ini
 SuccessExitStatus=143
 
 [Install]

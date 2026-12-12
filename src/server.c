@@ -145,12 +145,40 @@ static void s_send_version(int s) {
 
 
 
+/* Set by the SIGTERM handler, acted on in server_loop(). */
+static volatile sig_atomic_t got_sigterm = 0;
+
 static void sigterm_handler(int n) {
-  const char *dumpfilename;
+  (void)n;
+  /* A signal handler may only touch async-signal-safe functions. The old
+   * handler called warning()/joblist_dump()/exit() here, i.e. malloc(),
+   * stdio and atexit handlers: a SIGTERM arriving in the middle of a malloc
+   * could leave the heap or the arena lock in an inconsistent state and the
+   * process died later with "corrupted size vs. prev_size" far from the
+   * cause. Record the request and do the work from the main loop. */
+  got_sigterm = 1;
+  /* The main loop notices within one select() tick, but it can also be blocked
+   * inside a client read. Never let shutdown hang: the alarm is the hard
+   * stop (see sigalrm_handler), and alarm() is async-signal-safe. */
+  alarm(3);
+}
+
+/* Hard stop if the graceful path could not run (blocked client read). */
+static void sigalrm_handler(int n) {
+  (void)n;
+  /* unlink() is async-signal-safe: do not leave a stale socket behind. */
+  if (path != NULL)
+    unlink(path);
+  _exit(EXIT_FAILURE);
+}
+
+/* Normal-context shutdown: dump the job list if asked to, remove the socket
+ * and exit. Runs at most one second after the signal (server_loop's select()
+ * timeout). */
+static void server_shutdown(void) {
+  const char *dumpfilename = getenv("LT_SAVELIST");
   int fd;
 
-  /* Dump the job list if we should to */
-  dumpfilename = getenv("LT_SAVELIST");
   if (dumpfilename != NULL) {
     fd = open(dumpfilename, O_WRONLY | O_APPEND | O_CREAT, 0600);
     if (fd != -1) {
@@ -160,9 +188,10 @@ static void sigterm_handler(int n) {
       warning("The LT_SAVELIST file \"%s\" cannot be opened", dumpfilename);
   }
 
-  /* path will be initialized for sure, before installing the handler */
-  unlink(path);
-  exit(EXIT_FAILURE); // sig = 1
+  /* path was initialised before the handler was installed */
+  if (path != NULL)
+    unlink(path);
+  exit(EXIT_FAILURE); /* sig = 1 */
 }
 
 static void set_socket_model(const char *path) { chmod(path, 0777); }
@@ -218,6 +247,11 @@ static void install_sigterm_handler() {
   act.sa_flags = 0;
 
   sigaction(SIGTERM, &act, NULL);
+
+  /* Fallback for the case where server_loop() cannot run its shutdown path
+   * (blocked reading from a stalled client): SIGTERM arms alarm(3). */
+  act.sa_handler = sigalrm_handler;
+  sigaction(SIGALRM, &act, NULL);
 }
 
 /* fd_set-based select() cannot represent descriptors >= FD_SETSIZE: FD_SET()
@@ -307,6 +341,14 @@ void server_main(int notify_fd, char *_path) {
   signal(SIGCHLD, SIG_IGN);
 
   process_type = SERVER;
+
+  /* Diagnostic output goes to stdout, which systemd captures through a pipe
+   * and therefore block-buffers. On a heap abort (glibc "corrupted size vs.
+   * prev_size") the pending buffer is lost, so the last lines before the
+   * crash never reach the journal -- and those are the interesting ones.
+   * Line buffering costs one write per message and keeps the context. */
+  setvbuf(stdout, NULL, _IOLBF, 0);
+
   max_descriptors = get_max_descriptors();
   /* Arbitrary limit, that will block the enqueuing, but should allow space
    * for usual local-tasker queries */
@@ -424,6 +466,11 @@ static void server_loop(int ls) {
   int keep_loop = 1;
 
   while (keep_loop) {
+    /* Deferred SIGTERM (see sigterm_handler): everything that needs malloc or
+     * stdio happens here, in normal context. */
+    if (got_sigterm)
+      server_shutdown();
+
     FD_ZERO(&readset);
     maxfd = 0;
     /* If we can accept more connections, go on.
@@ -441,7 +488,19 @@ static void server_loop(int ls) {
 
     {
         struct timeval tv = { .tv_sec = 1, .tv_usec = 0 };
-        select(maxfd + 1, &readset, NULL, NULL, &tv);
+        int selres = select(maxfd + 1, &readset, NULL, NULL, &tv);
+
+        /* A signal (SIGTERM, SIGCHLD...) interrupts the wait. The fd sets are
+         * not reliable then, so report "nothing ready" instead of acting on
+         * them: the old code ignored the return value and could then call
+         * accept() on an interrupted set, blocking the server forever. */
+        if (selres < 0) {
+            if (errno == EINTR)
+                continue;
+            error("select failed");
+        }
+        if (selres == 0)
+            FD_ZERO(&readset);
     }
     if (FD_ISSET(ls, &readset)) {
       int cs;

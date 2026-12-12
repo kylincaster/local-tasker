@@ -34,6 +34,8 @@ void create_socket_path(char **path) {
     /* We need this in our memory, for forks and future 'free'. */
     size = strlen(*path) + 1;
     *path = (char *)malloc(size);
+    if (*path == NULL)
+      return;
     strcpy(*path, getenv("LT_SOCKET"));
 
     /* We don't want to check ownership of the socket here,
@@ -53,6 +55,8 @@ void create_socket_path(char **path) {
 
   /* Freed after preparing the socket address */
   *path = (char *)malloc(size);
+  if (*path == NULL)
+    return;
 
   snprintf(*path, size, "%s/socket-lt.%s", tmpdir, userid);
 

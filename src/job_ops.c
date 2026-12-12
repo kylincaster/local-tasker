@@ -200,7 +200,9 @@ void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid,
 
   size_t an = vec_size(&active_jobs);
   size_t fn = vec_size(&finished_jobs);
-  char *buffer;
+  /* NULL, not uninitialised: the JSON branch below can `goto end` before
+   * buffer is assigned (allocation failure), and end: frees it. */
+  char *buffer = NULL;
   /* Visibility filter only: seeing a job in another tree (or hiding the
    * current one) never grants permission to operate on it. No --work-tree
    * means no filter: the list shows everything by default. */
@@ -573,8 +575,16 @@ void s_get_label(int s, int jobid) {
   }
 
   if (p->label) {
-    label = (char *)malloc(strlen(p->label) + 1);
-    sprintf(label, "%s\n", p->label);
+    /* +2 for the copied label, the trailing newline and the NUL. Sizing this at
+     * strlen+1 was an off-by-one (ASAN/FORTIFY catch it); the extra byte lands
+     * in the unused tail of the malloc chunk, so it was not what killed the
+     * server, but it is still a buffer overrun on every -a. */
+    size_t n = strlen(p->label);
+    label = (char *)malloc(n + 2);
+    if (label == NULL) {
+      error("Malloc for get_label(%i) failed.\n", p->jobid);
+    }
+    snprintf(label, n + 2, "%s\n", p->label);
   } else {
     label = "";
   }
@@ -604,8 +614,15 @@ void s_send_cmd(int s, int jobid) {
     send_list_line(s, buff);
     return;
   }
-  cmd = (char *)malloc(strlen(p->command) + 1);
-  sprintf(cmd, "%s\n", p->command);
+  /* Same sizing rule as s_get_label(): command + '\n' + NUL. */
+  {
+    size_t n = strlen(p->command);
+    cmd = (char *)malloc(n + 2);
+    if (cmd == NULL) {
+      error("Malloc for show_cmd(%i) failed.\n", p->jobid);
+    }
+    snprintf(cmd, n + 2, "%s\n", p->command);
+  }
   send_list_line(s, cmd);
   free(cmd);
 }

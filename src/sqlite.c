@@ -23,13 +23,24 @@ const char *get_sqlite_path() {
   return str;
 }
 
-static void copy_with_nullcheck(char **dst, char *src) {
-  if (strcmp(src, "(null)") != 0 && strcmp(src, "(..)") != 0) {
-    dst[0] = (char *)malloc(sizeof(char) * (strlen(src) + 1));
-    strcpy(dst[0], src);
-  } else {
-    dst[0] = NULL;
+/* Copy a DB text column into a fresh allocation. NULL columns and the
+ * historical "(null)"/"(..)" sentinels all mean "no value". The value is copied
+ * with its own length: the old read_DB() callers strcpy()'d the column into the
+ * shared 16 KB `sql` buffer first, which truncated long values and crashed on
+ * a NULL column. Allocation failure leaves *dst NULL. */
+static void copy_with_nullcheck(char **dst, const char *src) {
+  size_t n;
+
+  if (src == NULL || src[0] == '\0' || strcmp(src, "(null)") == 0 ||
+      strcmp(src, "(NULL)") == 0 || strcmp(src, "(..)") == 0) {
+    *dst = NULL;
+    return;
   }
+  n = strlen(src);
+  *dst = (char *)malloc(n + 1);
+  if (*dst == NULL)
+    return;
+  memcpy(*dst, src, n + 1);
 }
 
 static int callback(void *max, int argc, char **argv, char **azColName) {
@@ -407,20 +418,55 @@ static int edit_DB(struct Job *job, const char *table, const char *action) {
   char *notify_errorlevel_to = ints_to_chars(job->notify_errorlevel_to_size,
                                              job->notify_errorlevel_to, ",");
 
-  char *esc_command = sqlite3_mprintf("%q", job->command);
-  char *esc_output = sqlite3_mprintf("%q", job->output_filename);
-  char *esc_depend = sqlite3_mprintf("%q", depend_on);
-  char *esc_notify = sqlite3_mprintf("%q", notify_errorlevel_to);
+  /* NULL text columns are written as empty strings. Passing NULL to
+   * sqlite3_mprintf("%q") produced the literal "(NULL)" in the database (the
+   * old code relied on glibc's sprintf printing "(null)" for %s, which sqlite
+   * does not), so a job without a label/ptr round-tripped as that text. Empty
+   * strings are mapped back to NULL by copy_with_nullcheck(). */
+  char *esc_command =
+      sqlite3_mprintf("%q", job->command != NULL ? job->command : "");
+  char *esc_output =
+      sqlite3_mprintf("%q", job->output_filename != NULL ? job->output_filename : "");
+  char *esc_depend = sqlite3_mprintf("%q", depend_on != NULL ? depend_on : "");
+  char *esc_notify =
+      sqlite3_mprintf("%q", notify_errorlevel_to != NULL ? notify_errorlevel_to : "");
   char *esc_label = sqlite3_mprintf("%q", label);
-  char *esc_ptr = sqlite3_mprintf("%q", info->ptr);
-  char *esc_work_dir = sqlite3_mprintf("%q", job->work_dir);
+  char *esc_ptr = sqlite3_mprintf("%q", info->ptr != NULL ? info->ptr : "");
+  char *esc_work_dir =
+      sqlite3_mprintf("%q", job->work_dir != NULL ? job->work_dir : "");
   char *esc_work_tree =
       sqlite3_mprintf("%q", job->work_tree != NULL ? job->work_tree : "");
 
+  /* sqlite3_mprintf() returns NULL on allocation failure. Feeding that NULL to
+   * the statement builder would end up as an empty field instead of the real
+   * value, so give up on this row instead. */
+  if (esc_command == NULL || esc_output == NULL || esc_depend == NULL ||
+      esc_notify == NULL || esc_label == NULL || esc_ptr == NULL ||
+      esc_work_dir == NULL || esc_work_tree == NULL) {
+    warning("Cannot escape job %i for table %s: out of memory", job->jobid,
+            table);
+    free(depend_on);
+    free(notify_errorlevel_to);
+    sqlite3_free(esc_command);
+    sqlite3_free(esc_output);
+    sqlite3_free(esc_depend);
+    sqlite3_free(esc_notify);
+    sqlite3_free(esc_label);
+    sqlite3_free(esc_ptr);
+    sqlite3_free(esc_work_dir);
+    sqlite3_free(esc_work_tree);
+    return -1;
+  }
+
   int uid = job->user ? (int)job->user->uid : -1;
 
-  sprintf(
-      sql,
+  /* Bounded write into the shared 16 KB `sql` buffer. It used to be sprintf():
+   * a long command/label/work-tree (or a large escaped ptr) could run past the
+   * buffer and corrupt whatever follows it. If the statement does not fit, the
+   * job is not persisted and a warning says so -- never a truncated statement
+   * handed to sqlite3_exec(), and never an overflow. */
+  int qlen = snprintf(
+      sql, sizeof(sql),
       "%s INTO %s (jobid, command, state, output_filename, store_output, pid, "
       "uid, should_keep_finished, depend_on, depend_on_size,"
       "notify_errorlevel_to, notify_errorlevel_to_size, "
@@ -462,8 +508,7 @@ static int edit_DB(struct Job *job, const char *table, const char *action) {
       (long long)resource->virt_kb,
       resource->virt_valid,
       esc_work_tree);
-  char *errmsg = NULL;
-  int rs = sqlite3_exec(db, sql, NULL, NULL, &errmsg);
+
   free(depend_on);
   free(notify_errorlevel_to);
 
@@ -475,6 +520,16 @@ static int edit_DB(struct Job *job, const char *table, const char *action) {
   sqlite3_free(esc_ptr);
   sqlite3_free(esc_work_dir);
   sqlite3_free(esc_work_tree);
+
+  if (qlen < 0 || (size_t)qlen >= sizeof(sql)) {
+    warning("SQL statement for job %i in %s is too long (%i bytes, max %u); "
+            "not persisted",
+            job->jobid, table, qlen, (unsigned)sizeof(sql));
+    return -1;
+  }
+
+  char *errmsg = NULL;
+  int rs = sqlite3_exec(db, sql, NULL, NULL, &errmsg);
 
   if (rs != SQLITE_OK) {
     fprintf(stderr, "[insert_DB] SQL error: %s by %s\n", errmsg, sql);
@@ -661,13 +716,13 @@ struct Job *read_DB(int jobid, const char *table) {
     // 从查询结果中读取数据
     job->jobid = sqlite3_column_int(stmt, 0);
 
-    strcpy(sql, (const char *)sqlite3_column_text(stmt, 1));
-    copy_with_nullcheck(&(job->command), sql);
+    copy_with_nullcheck(&(job->command),
+                        (const char *)sqlite3_column_text(stmt, 1));
 
     job->state = sqlite3_column_int(stmt, 2);
 
-    strcpy(sql, (const char *)sqlite3_column_text(stmt, 3));
-    copy_with_nullcheck(&(job->output_filename), sql);
+    copy_with_nullcheck(&(job->output_filename),
+                        (const char *)sqlite3_column_text(stmt, 3));
 
     job->store_output = sqlite3_column_int(stmt, 4);
     job->pid = sqlite3_column_int(stmt, 5);
@@ -681,29 +736,46 @@ struct Job *read_DB(int jobid, const char *table) {
     }
     job->should_keep_finished = sqlite3_column_int(stmt, 7);
 
-    // job->depend_on_size = sqlite3_column_bytes(stmt, 9);
-    // job->notify_errorlevel_to_size = sqlite3_column_bytes(stmt, 11);
-    job->depend_on_size = sqlite3_column_int(stmt, 9);
-    if (job->depend_on_size == 0) {
+    /* The list columns are stored as "1,2,3". chars_to_ints() tokenises in
+     * place, so it needs its own copy of the text instead of the shared `sql`
+     * buffer, and a NULL/empty column simply means "no list". */
+    {
+      const char *txt = (const char *)sqlite3_column_text(stmt, 8);
+      int stored_size = sqlite3_column_int(stmt, 9);
+      job->depend_on_size = 0;
       job->depend_on = NULL;
-    } else {
-      strcpy(sql, (const char *)sqlite3_column_text(stmt, 8));
-      job->depend_on = chars_to_ints(&job->depend_on_size, sql, ",");
+      if (txt != NULL && stored_size > 0) {
+        char *list = strdup(txt);
+        if (list != NULL) {
+          job->depend_on = chars_to_ints(&job->depend_on_size, list, ",");
+          free(list);
+          if (job->depend_on == NULL)
+            job->depend_on_size = 0;
+        }
+      }
     }
 
-    job->notify_errorlevel_to_size = sqlite3_column_int(stmt, 11);
-    if (job->notify_errorlevel_to_size == 0) {
+    {
+      const char *txt = (const char *)sqlite3_column_text(stmt, 10);
+      int stored_size = sqlite3_column_int(stmt, 11);
+      job->notify_errorlevel_to_size = 0;
       job->notify_errorlevel_to = NULL;
-    } else {
-      strcpy(sql, (const char *)sqlite3_column_text(stmt, 10));
-      job->notify_errorlevel_to =
-          chars_to_ints(&job->notify_errorlevel_to_size, sql, ",");
+      if (txt != NULL && stored_size > 0) {
+        char *list = strdup(txt);
+        if (list != NULL) {
+          job->notify_errorlevel_to =
+              chars_to_ints(&job->notify_errorlevel_to_size, list, ",");
+          free(list);
+          if (job->notify_errorlevel_to == NULL)
+            job->notify_errorlevel_to_size = 0;
+        }
+      }
     }
 
     job->dependency_errorlevel = sqlite3_column_int(stmt, 12);
 
-    strcpy(sql, (const char *)sqlite3_column_text(stmt, 13));
-    copy_with_nullcheck(&(job->label), sql);
+    copy_with_nullcheck(&(job->label),
+                        (const char *)sqlite3_column_text(stmt, 13));
 
     /* column 14 (email) — removed, use --on-finish instead */
 
@@ -717,11 +789,19 @@ struct Job *read_DB(int jobid, const char *table) {
     result->real_sec = sqlite3_column_int(stmt, 21);
     result->skipped = sqlite3_column_int(stmt, 22);
 
-    strcpy(sql, (const char *)sqlite3_column_text(stmt, 23));
-    copy_with_nullcheck(&(info->ptr), sql);
-
-    info->nchars = sqlite3_column_bytes(stmt, 24);
-    info->allocchars = sqlite3_column_bytes(stmt, 25);
+    copy_with_nullcheck(&(info->ptr),
+                        (const char *)sqlite3_column_text(stmt, 23));
+    /* nchars/allocchars must describe the buffer that was actually allocated.
+     * Trusting the stored allocchars let a restored job look bigger than it is,
+     * so the next pinfo_addinfo() skipped its realloc and wrote past the end of
+     * the heap block (that path is reached when a restored job finishes). */
+    if (info->ptr != NULL) {
+      info->nchars = (int)strlen(info->ptr);
+      info->allocchars = info->nchars + 1;
+    } else {
+      info->nchars = 0;
+      info->allocchars = 0;
+    }
 
     job->wall_time = sqlite3_column_int64(stmt, 26);
     info->enqueue_time = sqlite3_column_int64(stmt, 27);
@@ -733,8 +813,8 @@ struct Job *read_DB(int jobid, const char *table) {
     info->boot_time = sqlite3_column_int64(stmt, 32);
     job->command_strip = sqlite3_column_int(stmt, 34);
 
-    strcpy(sql, (const char *)sqlite3_column_text(stmt, 35));
-    copy_with_nullcheck(&(job->work_dir), sql);
+    copy_with_nullcheck(&(job->work_dir),
+                        (const char *)sqlite3_column_text(stmt, 35));
 
     job->schedule_time = sqlite3_column_int64(stmt, 36);
 

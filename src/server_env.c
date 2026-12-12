@@ -68,7 +68,11 @@ static void forget_job_env_name(const char *name) {
 }
 
 void s_get_env(int s, int size) {
-  char *var = malloc(size > 0 ? (size_t)size : 1);
+  /* +1 and an explicit terminator: the wire payload is not guaranteed to be
+   * NUL-terminated, and getenv()/strtok()/setenv() below all require a C
+   * string. Without this a foreign or older client could make the server read
+   * past the allocation. */
+  char *var = malloc(size > 0 ? (size_t)size + 1 : 1);
   int res;
   if (var == NULL || size <= 0) {
     warning("Invalid environment variable name buffer");
@@ -81,6 +85,7 @@ void s_get_env(int s, int size) {
     free(var);
     return;
   }
+  var[size] = '\0';
 
   char *val = getenv(var);
   struct Msg m = default_msg();
@@ -94,7 +99,8 @@ void s_get_env(int s, int size) {
 }
 
 void s_set_env(int s, int size) {
-  char *var = malloc(size > 0 ? (size_t)size : 1);
+  /* +1/NUL-terminated: strtok() and setenv() need a C string (see s_get_env). */
+  char *var = malloc(size > 0 ? (size_t)size + 1 : 1);
   int res;
   if (var == NULL || size <= 0) {
     warning("Invalid environment variable buffer");
@@ -107,6 +113,7 @@ void s_set_env(int s, int size) {
     free(var);
     return;
   }
+  var[size] = '\0';
 
   char *name = strtok(var, "=");
   char *val = strtok(NULL, "=");
@@ -118,7 +125,8 @@ void s_set_env(int s, int size) {
 }
 
 void s_unset_env(int s, int size) {
-  char *var = malloc(size > 0 ? (size_t)size : 1);
+  /* +1/NUL-terminated: unsetenv() needs a C string (see s_get_env). */
+  char *var = malloc(size > 0 ? (size_t)size + 1 : 1);
   int res;
   if (var == NULL || size <= 0) {
     warning("Invalid environment variable name buffer");
@@ -131,6 +139,7 @@ void s_unset_env(int s, int size) {
     free(var);
     return;
   }
+  var[size] = '\0';
 
   unsetenv(var);
   forget_job_env_name(var);

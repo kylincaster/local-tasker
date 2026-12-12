@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <limits.h>
 #include <sys/time.h>
 #include <time.h>
 #include "main.h"
@@ -43,14 +44,38 @@ void pinfo_addinfo(struct Procinfo *p, int maxsize, const char *line, ...)
 {
     va_list ap;
     int actual_write;
+    int needed;
     // int available;
 
+    if (p == NULL || line == NULL || maxsize < 0)
+        return;
+
+    /* The counters must describe a real buffer. A restored job comes from the
+     * database, and a mismatched nchars/allocchars pair used to make the
+     * "is there space?" test below succeed on a buffer that was smaller,
+     * writing past its end. read_DB() now derives both from the actual
+     * allocation; this is the belt-and-braces guard. */
+    if (p->ptr == NULL || p->nchars < 0 || p->allocchars < 0)
+    {
+        p->nchars = 0;
+        p->allocchars = 0;
+    }
+    if (p->nchars > p->allocchars)
+    {
+        p->nchars = 0;
+        p->allocchars = 0;
+    }
+
+    /* needed = nchars + maxsize + 1, without wrapping the int */
+    if (maxsize > INT_MAX - p->nchars - 1)
+        return;
+    needed = p->nchars + maxsize + 1;
+
     /* 确保有足够空间（maxsize + 1 为了 null 终止符） */
-    int needed = p->nchars + maxsize + 1;
     if (needed > p->allocchars)
     {
         int newalloc = needed;
-        void *newptr = realloc(p->ptr, newalloc * sizeof(*p->ptr));
+        void *newptr = realloc(p->ptr, (size_t)newalloc);
         if (newptr == NULL)
         {
             warning("Cannot realloc more memory (%i) in pinfo_addinfo.", newalloc);

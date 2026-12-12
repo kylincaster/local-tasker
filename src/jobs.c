@@ -337,10 +337,11 @@ static int count_child_pids(pid_t parent_pid);
 
 /* Health check for RUNNING jobs.
    Checks jobs that have been RUNNING for ≥300 seconds and are HEALTH_UNCHECKED.
-   Conditions indicating an unhealthy job:
+   Both of these conditions together indicate an unhealthy job:
      1) output log file exists but is empty (stat size == 0)
      2) no child processes (only the shell waiting)
-   Fulfilling any condition → HEALTH_ABNORMAL, free cores & CPU binding.
+   Either one alone is normal (e.g. a job that has not produced output yet).
+   Both → HEALTH_ABNORMAL, free cores & CPU binding.
    Otherwise → HEALTH_NORMAL (skip on future checks).
    Does NOT freeze cgroup — local-tasker -k must keep working as usual. */
 void s_check_running_health(void) {
@@ -432,8 +433,14 @@ int s_update_slots_usage() {
                 r.died_by_signal = 1;
                 r.signal = SIGKILL;
                 r.real_sec = get_work_time_by_job(p);
-                job_finished(&r, p->jobid);
-                check_notify_list(p->jobid);
+                /* job_finished() moves p to finished_jobs (or destroys it when
+                 * the finished list is full), so p must not be dereferenced
+                 * afterwards. Keep the id we still need. */
+                {
+                    int dead_jobid = p->jobid;
+                    job_finished(&r, dead_jobid);
+                    check_notify_list(dead_jobid);
+                }
             }
         }
     }
@@ -1133,26 +1140,30 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
         pinfo_set_enqueue_time(&p->info);
     }
 
-    /* load the command */
-
-    char *cmd = malloc(m->u.newjob.command_size > 0
-                           ? (size_t)m->u.newjob.command_size
-                           : 1);
+    /* load the command.
+     * command_size counts the payload; the +1 and the explicit terminator make
+     * the server independent of whether the client included the NUL (a shorter
+     * or foreign client would otherwise make every later strcmp()/strlen() run
+     * past the allocation). A negative size is treated as "no command" instead
+     * of being handed to recv_bytes()/malloc(). */
+    int command_size = m->u.newjob.command_size;
+    if (command_size < 0)
+        command_size = 0;
+    char *cmd = malloc(command_size > 0 ? (size_t)command_size + 1 : 1);
     if (cmd == 0) {
         error("Cannot allocate memory in s_newjob command_size (%i)",
-              m->u.newjob.command_size);
+              command_size);
     }
-    res = recv_bytes(s, cmd, m->u.newjob.command_size);
-    if (res != m->u.newjob.command_size) {
+    res = recv_bytes(s, cmd, command_size);
+    if (res != command_size) {
         /* The client vanished mid-request; never kill the server for that. */
         warning("s_newjob: short read of command for jobid %i (%i/%i)",
-                p->jobid, res, m->u.newjob.command_size);
+                p->jobid, res, command_size);
         free(cmd);
         discard_incomplete_newjob(p);
         return -1;
     }
-    if (m->u.newjob.command_size == 0)
-        cmd[0] = '\0';
+    cmd[command_size] = '\0';
 
     p->command = cmd;
     p->command_strip = m->u.newjob.command_size_strip;
@@ -1161,7 +1172,7 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
     p->work_dir = 0;
     if (m->u.newjob.path_size > 0) {
         char *ptr;
-        ptr = (char *)malloc(m->u.newjob.path_size);
+        ptr = (char *)malloc((size_t)m->u.newjob.path_size + 1);
         if (ptr == 0) {
             error("Cannot allocate memory in s_newjob path_size(%i)",
                   m->u.newjob.path_size);
@@ -1174,6 +1185,7 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
             discard_incomplete_newjob(p);
             return -1;
         }
+        ptr[m->u.newjob.path_size] = '\0';
         p->work_dir = ptr;
     }
 
@@ -1181,7 +1193,7 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
     p->label = NULL;
     if (m->u.newjob.label_size > 0) {
         char *ptr;
-        ptr = (char *)malloc(m->u.newjob.label_size);
+        ptr = (char *)malloc((size_t)m->u.newjob.label_size + 1);
         if (ptr == 0) {
             error("Cannot allocate memory in s_newjob label_size(%i)",
                   m->u.newjob.label_size);
@@ -1194,6 +1206,7 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
             discard_incomplete_newjob(p);
             return -1;
         }
+        ptr[m->u.newjob.label_size] = '\0';
         p->label = ptr;
     }
 
@@ -1201,7 +1214,7 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
     /* load the info */
     if (m->u.newjob.env_size > 0) {
         char *ptr;
-        ptr = (char *)malloc(m->u.newjob.env_size);
+        ptr = (char *)malloc((size_t)m->u.newjob.env_size + 1);
         if (ptr == 0) {
             error("Cannot allocate memory in s_newjob env_size(%i)",
                   m->u.newjob.env_size);
@@ -1214,6 +1227,7 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
             discard_incomplete_newjob(p);
             return -1;
         }
+        ptr[m->u.newjob.env_size] = '\0';
         pinfo_addinfo(&p->info, m->u.newjob.env_size + 100, "Environment:\n%s",
                       ptr);
         free(ptr);

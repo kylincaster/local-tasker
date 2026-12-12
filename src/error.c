@@ -116,15 +116,24 @@ static FILE * open_error_file()
     int fd;
     FILE* out;
     char *path;
-    int new_size;
     char *new_path;
+    size_t path_len;
 
     create_socket_path(&path);
-    new_size = strlen(path) + 10;
-    new_path = malloc(new_size);
+    if (path == NULL)
+        return 0;
 
-    strncpy(new_path, path, new_size);
-    strncat(new_path, ".error", (new_size - strlen(path)) - 1);
+    /* "<socket path>.error", allocated to the exact size: the previous version
+     * built it with strncpy/strncat into a hand-sized buffer and did not check
+     * malloc() at all. */
+    path_len = strlen(path);
+    new_path = malloc(path_len + sizeof(".error"));
+    if (new_path == NULL) {
+        free(path);
+        return 0;
+    }
+    memcpy(new_path, path, path_len);
+    memcpy(new_path + path_len, ".error", sizeof(".error"));
     free(path);
 
     rotate_error_file(new_path);

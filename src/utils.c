@@ -80,15 +80,26 @@ int64_t str2int64(const char *str) {
 }
 
 char *ints_to_chars(int n, int *array, const char *delim) {
-  int size = n * 12 + n * strlen(delim) + 1;
-  char *tmp = (char *)malloc(size * sizeof(char));
-  tmp[0] = '\0';
+  int size;
+  char *tmp;
   int j = 0;
+
+  if (n <= 0 || array == NULL) {
+    tmp = (char *)malloc(1);
+    if (tmp != NULL)
+      tmp[0] = '\0';
+    return tmp;
+  }
+  size = n * 12 + n * (int)strlen(delim) + 1;
+  tmp = (char *)malloc((size_t)size);
+  if (tmp == NULL)
+    return NULL;
+  tmp[0] = '\0';
   for (int i = 0; i < n; i++) {
     j += sprintf(tmp + j, "%d", array[i]);
     if (i < n - 1) {
       strcat(tmp, delim);
-      j += strlen(delim);
+      j += (int)strlen(delim);
     }
   }
   return tmp;
@@ -96,16 +107,27 @@ char *ints_to_chars(int n, int *array, const char *delim) {
 
 int *chars_to_ints(int *size, char *str, const char *delim) {
   int count = 0;
+  int *result;
+  char *token;
+  int index = 0;
+
+  if (size == NULL)
+    return NULL;
+  *size = 0;
+  if (str == NULL || delim == NULL || delim[0] == '\0')
+    return NULL;
+
   for (int i = 0; str[i]; i++) {
     if (str[i] == delim[0]) {
       count++;
     }
   }
   count++;
-  int *result = malloc(count * sizeof(int));
-  result[0] = '\0';
-  char *token = strtok(str, delim);
-  int index = 0;
+  result = (int *)malloc((size_t)count * sizeof(int));
+  if (result == NULL)
+    return NULL;
+  result[0] = 0;
+  token = strtok(str, delim);
   while (token != NULL) {
     result[index++] = atoi(token);
     token = strtok(NULL, delim);

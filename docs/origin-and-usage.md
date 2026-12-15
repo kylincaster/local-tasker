@@ -91,7 +91,7 @@ its child, and when the server comes back it reconnects and reports the
 result through the `RECONNECT` protocol.
 
 Persistence is SQLite3 in WAL mode: jobs, states and timings survive
-crashes and reboots. The wire protocol is version **734** — client and
+crashes and reboots. The wire protocol is version **735** — client and
 server must be the same build, so replace the pair together. Resource
 control: cgroups v1/v2 CPU quotas, freezer pause/resume, optional
 NUMA-aware CPU binding (build-time, `LT_CPU_BIND=1`).
@@ -217,7 +217,7 @@ sudo ./local-tasker -K                # stop the server
 | Tail last 10 lines | `local-tasker -t [id]` |
 | Full output | `local-tasker -c [id]` |
 | Remove / kill a job | `local-tasker -r [id]`, `-k [id]` (SIGTERM) |
-| Wait for a job | `local-tasker -w [id]` |
+| Wait for a job (recommended) | `local-tasker --wait-time 300 cmd`, `local-tasker -J [id] --wait-time 300` |
 | Clear finished jobs | `local-tasker -C` |
 | Request slots | `local-tasker -N 8 make -j8` |
 | Get/set max slots | `local-tasker -S`, `local-tasker -S 20` (root) |
@@ -232,6 +232,14 @@ sudo ./local-tasker -K                # stop the server
 | Reload user config | `local-tasker -X` (root) |
 | Suspend / resume a user | `local-tasker --suspend bob`, `--resume bob` (root) |
 | Find the job owning a PID | `local-tasker --find-by-pid 12345` |
+
+When you need to wait for a job, prefer `--wait-time` over `-w` or polling: it
+supports a bounded timeout, receives state changes as server notifications, and
+prints the full `-i` detail for the job's current state on completion or
+timeout. A timeout never cancels or kills the job. Plain numbers are seconds;
+unit suffixes `s`, `m`, `h`, `d`, `w` and combinations are accepted. The option
+can be placed before or after a newly submitted command. The legacy `-w [id]`
+only blocks until the job finishes and has no timeout or detailed state output.
 
 Details worth knowing: submission answers `New JobID: N`; a labelled job
 gets its output file named after the label (`train-resnet.1000`), an
@@ -270,8 +278,8 @@ epoch 40/40 loss=0.59
 bob@ws:~$ local-tasker -D 1001 tar czf out.tgz out/
 New JobID: 1002
 
-# alice waits for the training to finish; the command returns afterwards
-alice@ws:~$ local-tasker -w 1000
+# alice waits up to 5 minutes for the training; timeout returns current state
+alice@ws:~$ local-tasker -J 1000 --wait-time 5m
 
 # root keeps the machine in order
 root@ws:~# local-tasker --suspend bob    # pause bob's jobs and lock his account

@@ -14,6 +14,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h> // time()
 #include <unistd.h>
 
@@ -130,6 +131,47 @@ int strtok_int(char *str, char *delim, int *ids) {
   return count;
 }
 
+/* --wait-time is accepted both before the command and after it (e.g.
+ * `lt sleep 10 --wait-time 300`). POSIXLY_CORRECT makes getopt stop at the
+ * first non-option word, so pull this one option out of argv before getopt
+ * runs; everything after `--` is left untouched for the command. */
+static void set_wait_time(const char *value) {
+  int64_t t;
+  if (value == NULL || value[0] == '\0' || parse_time(value, &t) != 0 || t < 0)
+    error("Error: invalid duration '%s' for --wait-time (examples: 30, 30s, 5m).\n",
+          value != NULL ? value : "");
+  if (command_line.has_wait_time)
+    error("Error: --wait-time was given more than once.\n");
+  command_line.has_wait_time = 1;
+  command_line.wait_time = t;
+}
+
+static void extract_wait_time(int *argc, char **argv) {
+  int write = 1;
+  int stop = 0;
+  for (int read = 1; read < *argc; read++) {
+    char *a = argv[read];
+    if (!stop && strcmp(a, "--") == 0) {
+      stop = 1;
+      argv[write++] = a;
+      continue;
+    }
+    if (!stop && strcmp(a, "--wait-time") == 0) {
+      if (read + 1 >= *argc)
+        error("Error: Option --wait-time requires an argument.\n");
+      set_wait_time(argv[++read]);
+      continue;
+    }
+    if (!stop && strncmp(a, "--wait-time=", 12) == 0) {
+      set_wait_time(a + 12);
+      continue;
+    }
+    argv[write++] = a;
+  }
+  *argc = write;
+  argv[write] = NULL;
+}
+
 static struct option longOptions[] = {
     {"get-label", required_argument, NULL, 'a'},
     {"add-wtime", required_argument, NULL, 0},
@@ -173,6 +215,8 @@ void parse_opts(int argc, char **argv) {
   int c;
   int res;
   int optionIdx = 0;
+
+  extract_wait_time(&argc, argv);
 
   /* Parse options */
   while (1) {
@@ -614,6 +658,21 @@ void parse_opts(int argc, char **argv) {
           "characters).\n", LT_CREDENTIAL_MAX - 1);
   }
 
+  /* --wait-time only extends the submit action or the explicit -J <id> wait
+   * form; it is not a standalone action and does not change other options. */
+  if (command_line.has_wait_time) {
+    if (command_line.request == c_LIST && optind < argc)
+      command_line.request = c_QUEUE; /* already handled above, safety */
+    if (command_line.request == c_LIST) {
+      if (command_line.jobid <= 0)
+        error("Error: --wait-time requires a command or -J <jobid>.\n");
+      command_line.request = c_WAIT_TIME;
+    } else if (command_line.request != c_QUEUE) {
+      error("Error: --wait-time can only be used when submitting a job or "
+            "with -J <jobid>.\n");
+    }
+  }
+
   command_line.linux_cmd = charArray_string(argc, argv);
 
   if (command_line.request != c_SHOW_HELP &&
@@ -711,6 +770,8 @@ static void print_help(const char *cmd) {
   printf("  --n-retry [N]               Max retries if job fails within 15 sec\n");
   printf("  --add-wtime [time]          Add/subtract job wall time (root only, negative OK)\n");
   printf("  --jobid, -J [id]            Specify job ID for command\n");
+  printf("  --wait-time [sec]           Wait up to this long for a submitted/\n");
+  printf("                              -J job, then show its -i details\n");
   printf("  --daemon                    Run as daemon (root only)\n");
   printf("  --start-service             Start server as system service (root only)\n");
   printf("  --only-daemon               Run as sole daemon, kill competing root instances (root only)\n");
@@ -888,6 +949,48 @@ static void client_ensure_connected(void) {
           "Hint: install 'local-taskerhub' next to 'local-tasker' or set LT_SERVER_BIN.");
 }
 
+/* Open a fresh connection to the already-running server, without touching
+ * any version exchange state. Used by --wait-time for a newly submitted job:
+ * the job's original connection stays with the detached driver process that
+ * executes the command, while the submitting client waits on this one. */
+static int open_client_connection(void) {
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd == -1)
+    error("getting the server socket");
+  create_socket_path(&socket_path);
+  if (socket_path == NULL) {
+    close(fd);
+    error("cannot create the server socket path");
+  }
+  if (try_connect(fd) != 0) {
+    free(socket_path);
+    socket_path = NULL;
+    close(fd);
+    error("Error: cannot connect to the server");
+  }
+  free(socket_path);
+  socket_path = NULL;
+  return fd;
+}
+
+/* Keep the job connection alive in a detached process that runs the normal
+ * client job driver (RUNJOB/execute/ENDJOB), while this process becomes the
+ * --wait-time waiter. */
+static void spawn_job_driver(void) {
+  pid_t pid;
+  fflush(stdout);
+  fflush(stderr);
+  pid = fork();
+  if (pid == -1)
+    error("fork failed");
+  if (pid == 0) {
+    go_background(); /* intermediate exits; grandchild detaches stdio */
+    int rc = c_wait_server_commands();
+    _exit(rc);
+  }
+  waitpid(pid, NULL, 0);
+}
+
 // TODO add the benchmark for the performance.
 int main(int argc, char **argv) {
   int errorlevel = 0;
@@ -1023,7 +1126,13 @@ int main(int argc, char **argv) {
       printf("New JobID: %i\n", command_line.jobid);
       fflush(stdout);
     }
-    if (command_line.should_go_background) {
+    if (command_line.has_wait_time) {
+      spawn_job_driver();
+      close(server_socket);
+      server_socket = open_client_connection();
+      errorlevel = c_wait_time_show_info(command_line.jobid,
+                                         command_line.wait_time);
+    } else if (command_line.should_go_background) {
       go_background();
       c_wait_server_commands();
     } else {
@@ -1088,6 +1197,12 @@ int main(int argc, char **argv) {
     if (!command_line.need_server)
       error("The command %i needs the server", command_line.request);
     c_show_info();
+    break;
+  case c_WAIT_TIME:
+    if (!command_line.need_server)
+      error("The command %i needs the server", command_line.request);
+    errorlevel = c_wait_time_show_info(command_line.jobid,
+                                       command_line.wait_time);
     break;
   case c_LAST_ID:
     if (!command_line.need_server)

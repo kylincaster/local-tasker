@@ -22,6 +22,7 @@
 #include "utils.h"
 #include "list.h"
 #include "cgroups.h"
+#include "notify.h"
 
 void s_user_status_all(int s) {
   char buffer[256];
@@ -120,6 +121,7 @@ void s_suspend_user(int s, struct User *u, struct User *actor,
       if (p->pid != 0) {
         safe_pause_job(p);
         p->state = PAUSE;
+        check_notify_list(p->jobid);
       } else {
         const char *label = "(...)";
         if (p->label != NULL) label = p->label;
@@ -204,6 +206,7 @@ static void s_lock_queue(struct Job *p) {
     p->user->queue--;
     p->state = LOCKED;
     set_state_DB(p->jobid, LOCKED);
+    check_notify_list(p->jobid);
   }
 }
 
@@ -212,6 +215,7 @@ static void s_unlock_queue(struct Job *p) {
     p->user->queue++;
     p->state = QUEUED;
     set_state_DB(p->jobid, QUEUED);
+    check_notify_list(p->jobid);
   }
 }
 
@@ -274,6 +278,7 @@ void s_hold_job(int s, int jobid, struct User *u,
   if (p->pid != 0 && (p->user == u || u->uid == 0)) {
     if (safe_pause_job(p) == 0) {
       p->state = PAUSE;
+      check_notify_list(p->jobid);
 #ifdef LT_DEBUG_BUILD
       /* The debug build compiles out the cgroup freezer, so the process is
        * still running: say so instead of claiming a real pause. */

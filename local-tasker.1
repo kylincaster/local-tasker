@@ -51,7 +51,8 @@ Show state of the given job.
 Remove the given job from the queue.
 .TP
 \fB\-w\fR [\fIid\fR]
-Wait for the given job to finish and return its exit code.
+Wait for the given job to finish and return its exit code. Prefer
+\fB\-\-wait\-time\fR when a bounded wait and detailed job state are wanted.
 .TP
 \fB\-k\fR [\fIid\fR]
 Send SIGTERM to the job's process group.
@@ -187,6 +188,17 @@ Retry the job up to \fInum\fR times when it fails within 15 seconds.
 .TP
 \fB\-\-jobid\fR | \fB\-J\fR <\fIid\fR>
 Specify a job ID for use with other options.
+.TP
+\fB\-\-wait\-time\fR <\fIdur\fR>
+Wait up to \fIdur\fR for a newly submitted job (the option may be placed before
+or after the command) or, with \fB\-J\fR <\fIid\fR>, for an existing job. State
+changes are delivered as server notifications over the Unix socket rather than
+polling. On completion, failure, kill or timeout, print the same detailed
+information as \fB\-i\fR for the current state; a timeout never cancels or
+kills the job. Time is a plain number of seconds or uses suffixes s, m, h, d,
+w (decimals and combinations are accepted). Already-finished jobs return
+immediately; a nonexistent job reports an error. Prefer this over \fB\-w\fR or
+polling whenever waiting for a job.
 .TP
 \fB\-\-serialize\fR | \fB\-M\fR <\fIfmt\fR>
 Export job list in default, json, or tab format.

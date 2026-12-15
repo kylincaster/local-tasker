@@ -81,7 +81,7 @@ local-tasker (client)  ──Unix socket──▶  local-taskerhub (server daemo
 着它的子进程，服务端回来后它重连，并通过 `RECONNECT` 协议把结果补报上去。
 
 持久化用 WAL 模式的 SQLite3：任务、状态、计时在崩溃和重启后都在。客户端和
-服务端之间的协议版本是 **734**，两边必须是同一次编译的产物，升级时成对
+服务端之间的协议版本是 **735**，两边必须是同一次编译的产物，升级时成对
 替换。资源控制：cgroups v1/v2 CPU 配额、freezer 冻结/恢复、可选的 NUMA 感知
 CPU 绑定（编译期功能，`LT_CPU_BIND=1`）。
 
@@ -192,7 +192,7 @@ sudo ./local-tasker -K                # 停止服务端
 | 看输出最后 10 行 | `local-tasker -t [id]` |
 | 看完整输出 | `local-tasker -c [id]` |
 | 删除 / 杀掉任务 | `local-tasker -r [id]`、`-k [id]`（SIGTERM） |
-| 等任务结束 | `local-tasker -w [id]` |
+| 等待任务（推荐） | `local-tasker --wait-time 300 cmd`、`local-tasker -J [id] --wait-time 300` |
 | 清掉已完成列表 | `local-tasker -C` |
 | 申请 slot | `local-tasker -N 8 make -j8` |
 | 查看/设置全局 slot 上限 | `local-tasker -S`、`local-tasker -S 20`（root） |
@@ -207,6 +207,12 @@ sudo ./local-tasker -K                # 停止服务端
 | 重载用户配置 | `local-tasker -X`（root） |
 | 挂起 / 恢复某个用户 | `local-tasker --suspend bob`、`--resume bob`（root） |
 | 按 PID 找任务 | `local-tasker --find-by-pid 12345` |
+
+需要等待任务时，优先使用 `--wait-time`，不要使用 `-w` 或轮询：它支持有界超时，
+通过服务端状态通知获知变化，并在任务结束或超时后输出当前状态的完整 `-i` 详情。
+超时不会取消或杀死任务。纯数字默认按秒；也支持单位后缀 `s`、`m`、`h`、`d`、`w`
+及组合写法。提交新任务时，该选项可以放在命令前或命令后。旧参数 `-w [id]` 只能
+阻塞等待任务结束，不支持超时，也不输出详细状态信息。
 
 几个值得知道的细节：提交成功会回一句 `New JobID: N`；带标签的任务输出文件
 直接用标签命名（`train-resnet.1000`），没标签的用 `lt_out.<jobid>`；加 `-e`
@@ -244,8 +250,8 @@ epoch 40/40 loss=0.59
 bob@ws:~$ local-tasker -D 1001 tar czf out.tgz out/
 New JobID: 1002
 
-# alice 等训练跑完，命令结束后返回
-alice@ws:~$ local-tasker -w 1000
+# alice 最多等训练 5 分钟；超时会返回当前任务状态
+alice@ws:~$ local-tasker -J 1000 --wait-time 5m
 
 # root 管机器
 root@ws:~# local-tasker --suspend bob    # 暂停 bob 的任务并锁他的账户

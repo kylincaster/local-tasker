@@ -4,6 +4,32 @@ All notable changes to LocalTasker.
 
 ## [Unreleased]
 
+### Added — `--wait-time`: bounded wait with live state notifications
+
+- New `--wait-time <dur>` option. It works in two forms:
+  - Submit and wait: `local-tasker --wait-time 300 CMD` (the option may appear
+    before or after the command; everything after `--` is left to the command).
+  - Wait for an existing job: `local-tasker -J <id> --wait-time 300`.
+- After completion, failure, kill or timeout, the command prints the same
+  detailed output as `-i <id>`. On timeout it always returns the current job
+  state (queued, running, paused, finished, ...), with state-appropriate
+  details; a timeout never cancels or kills the job. Already-finished jobs
+  return immediately, and a missing job reports an error with a non-zero exit.
+- Job state changes are pushed by the server over the Unix socket via the new
+  `WAIT_STATE` / `STATE_CHANGED` messages rather than client polling. Multiple
+  clients can wait on the same job with independent connections and timeouts;
+  disconnecting one waiter only removes its own registration.
+- The time argument uses the existing duration parser: plain numbers are
+  seconds, and unit suffixes `s`, `m`, `h`, `d`, `w`, decimals and combinations
+  (for example `1s`, `0.5m`, `1m30s`) are accepted.
+- For a newly submitted job with `--wait-time`, a detached driver process keeps
+  the job connection (`RUNJOB` / `ENDJOB`) while the submitting client waits on
+  a separate connection and then reuses the existing `INFO` request/output path.
+- Prefer `--wait-time` instead of `-w` or polling whenever waiting for a job.
+- Protocol version is now **735** (the `struct Msg` layout is unchanged;
+  `WAIT_STATE` and `STATE_CHANGED` were appended). Client and server must be
+  rebuilt and replaced together.
+
 ### Added — work-tree tag isolation
 
 - Jobs accept an opaque `--work-tree <tag>` permission tag, stored per job
@@ -21,7 +47,9 @@ All notable changes to LocalTasker.
 - `-l` still shows every job by default; `--work-tree <tag>` filters the list
   (visibility only), and tagged job IDs get a trailing `#` (`1001#`). `-i`
   reports `Work tree: Tagged|Untagged`; the tag value is never displayed.
-- Protocol version is now **734**; client and server must be replaced together.
+- Protocol version is now **735** (the work-tree fields arrived in 734; 735
+  appended `WAIT_STATE` / `STATE_CHANGED` for `--wait-time`); client and server
+  must be replaced together.
 - New `tools/worktree-selftest.sh` (debug channel) covers matching/mismatched
   tags, unlock credentials, filtering, untagged compatibility, bulk operations
   and restart persistence.

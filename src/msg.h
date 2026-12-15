@@ -10,7 +10,12 @@
 #include "jobs.h"
 #include "worktree.h"
 
-/* v734: struct Msg gained the top-level `auth` block (work-tree tag, unlock
+/* v735: appended WAIT_STATE (client -> server: register a state-notification
+ *       waiter) and STATE_CHANGED (server -> client: job state changed, or
+ *       state < 0 when the job no longer exists). The struct layout itself is
+ *       unchanged.
+ *
+ * v734: struct Msg gained the top-level `auth` block (work-tree tag, unlock
  *       credential and list flags) and NEWJOB carries the job's work-tree tag.
  *       The struct layout changed, so client and server must be the same build;
  *       an older peer is rejected by the version check.
@@ -19,7 +24,7 @@
  *       (m.u.runjob.env_size); ANSWER_STATE carries m.u.state_info.failed.
  *       A pre-733 client would desync on the trailing RUNJOB bytes, so it must
  *       fail the version check instead. */
-enum { CMD_LEN = 500, PROTOCOL_VERSION = 734 };
+enum { CMD_LEN = 500, PROTOCOL_VERSION = 735 };
 
 enum MsgTypes {
   KILL_SERVER,
@@ -90,6 +95,12 @@ enum MsgTypes {
   /* Standalone --unlock-tag action: remove the work-tree tag from one job.
    * Added in v734; the answer is a LIST_LINE. */
   UNLOCK_TAG,
+  /* --wait-time notification channel. WAIT_STATE asks the server to send
+   * STATE_CHANGED messages for one job on this connection (starting with the
+   * current state). STATE_CHANGED carries m.jobid and m.u.state_info; a
+   * negative state means the job is no longer in the task lists. Added v735. */
+  WAIT_STATE,
+  STATE_CHANGED,
 };
 
 enum ListFormat { DEFAULT, JSON, TAB };

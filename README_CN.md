@@ -13,6 +13,7 @@ LocalTasker 源自 Task Spooler 这一系的任务排队工具，但早已不是
 - **资源管控**——cgroups v1/v2 的 CPU 配额和 freezer 冻结/恢复；可选的 NUMA 感知 CPU 绑定，带 cpuset 和自动碎片整理。
 - **调度能力**——任务依赖（`-D` / `-W`）、墙上时间限制与超时自动暂停/重新排队（`--wtime`、`--add-wtime`）、定时启动（`--at`）、标签和优先级。
 - **可观测性**——`-l` / `-A`、`-i`、`-s`、`-M json|tab|default`、`-t`、`-c`、`-o`、`--find-by-pid`。
+- **带状态通知的等待**——`--wait-time` 在提交或等待已有任务时有界等待，服务端通过 Unix socket 推送状态变化（不轮询），任务结束或超时后返回与 `-i` 相同的详细信息；超时不会取消或杀死任务。
 - **资源监测**——`-i` 显示整个任务的 CPU user/system/total、CPU 效率（MPI 多核可超过 100%），以及采样得到的 RSS 平均/峰值/当前值。CPU 数据来自任务 cgroup，覆盖所有 rank/子进程/线程；RSS 以可配置的低频轮询采集；VIRT 为主 PID 的虚拟内存大小。
 - **自动化**——带占位符的 `--on-finish` 回调、`--n-retry`、卡死任务健康检查、服务端环境变量标记。
 - **运维简单**——服务端配置全在 `config.ini`，`./make.py` 负责探测主机，`--daemon` / `--start-service` / `--only-daemon`，以及单实例保护。
@@ -40,6 +41,7 @@ LocalTasker 源自 Task Spooler 这一系的任务排队工具，但早已不是
 | 服务端锁 | `--lock-lt`、`--unlock-lt` | 维护期间锁定队列 |
 | 服务管理 | `--start-service`、`--only-daemon` | 客户端按需拉起服务端、强制单实例 |
 | 严格的槽位申请 | `-N`（最小为 1） | 客户端在联系服务端前就拒绝 `-N 0` |
+| 带实时状态的限时等待 | `--wait-time` | 提交或等待已有任务，通过 socket 状态通知等待到超时，并输出完整 `-i` 信息；超时后任务继续运行 |
 
 从 Task Spooler 继承且仍在的参数：`-l`、`-t`、`-c`、`-p`、`-o`、`-i`、`-s`、`-r`、`-w`、`-k`、`-T`、`-u`、`-U`、`-S`、`-C`、`-K`、`-D`、`-W`、`-L`、`-N`、`-d`、`-B`、`-n`、`-z`、`-O`、`-f`、`-M`、`-a`、`-F`、`-R`、`-q`。上游独有的 GPU 自动分配（`-G`、`-g`、`TS_VISIBLE_DEVICES`）和邮件通知（`-m`、`TS_MAILTO`）不属于 LocalTasker。
 
@@ -52,10 +54,29 @@ sudo ./local-taskerhub --daemon    # 启动服务端（需要 root）
 ./local-tasker sleep 30            # 扔一个任务进去
 ./local-tasker -r <id>             # 删掉一个任务
 ./local-tasker -k <id>             # 干掉一个在跑的任务
-./local-tasker -w <id>             # 等任务跑完
+./local-tasker --wait-time 300 sleep 30   # 提交并最多等待 300 秒（推荐）
+./local-tasker -J <id> --wait-time 300    # 等待已有任务最多 300 秒
 ```
 
+**需要等待任务时，优先使用 `--wait-time`，不要用 `-w` 或轮询。**
+它提供有界等待，通过服务端状态通知获知变化，并在任务结束或超时后输出完整任务状态。
+
 没有服务端在监听、且客户端以 root 运行时，`local-tasker` 会按需拉起 `local-taskerhub`。
+
+### 使用 `--wait-time` 等待任务
+
+```bash
+./local-tasker --wait-time 300 ./run.sh        # 选项放在命令前
+./local-tasker ./run.sh --wait-time 300        # ……或放在命令后
+./local-tasker -J 1001 --wait-time 300         # 等待已有任务
+```
+
+- 任务完成、失败、被杀死或等待超时后，返回与 `-i <id>` 相同的详细信息。
+- 超时后一定会返回当前状态（排队中、运行中、暂停、已完成等），不同状态下的信息内容会相应不同。超时不会取消或杀死任务。
+- 已完成的任务会立即返回；已不存在的任务会报错并以非零状态退出。
+- 状态变化由服务端通过 Unix socket 通知，客户端不轮询。多个客户端可以各自建立连接、设置独立超时同时等待同一个任务；单个客户端断开不影响其他等待者。
+- 时间参数可以是纯数字（默认按秒，如 `300`），也可以带单位后缀：`s`、`m`、`h`、`d`、`w`；支持小数和组合写法，如 `0.5m`、`1m30s`。
+- `--wait-time` 同样支持 Debug 通道（`make DEBUG=1`），无需 root 即可调试和测试。
 
 ### 回调示例
 
@@ -167,7 +188,7 @@ slots = 4                        # max_wall_time 继承自 [user:root]
 | `LT_ENV` | *（未设置）* | 入队时收集任务信息的命令 |
 | `TMPDIR` | `/tmp` | 输出文件的兜底目录 |
 
-从更早的“Task Spooler PLUS 2.x”迁移的用户，可以参考 `docs/origin-and-usage.zh.md`：里面有环境变量对照表、数据库和 socket 路径变更、cgroup 前缀，以及协议配对说明（客户端和服务端必须成对替换，协议版本为 734）。
+从更早的“Task Spooler PLUS 2.x”迁移的用户，可以参考 `docs/origin-and-usage.zh.md`：里面有环境变量对照表、数据库和 socket 路径变更、cgroup 前缀，以及协议配对说明（客户端和服务端必须成对替换，协议版本为 735）。
 
 ## 工作原理
 
@@ -245,6 +266,8 @@ usage: ./local-tasker [action] [-nfd] [-L <lab>] [-D <id>] [cmd...]
   --n-retry [N]              任务 15 秒内失败时的最大重试次数
   --add-wtime [time]         增减墙上时间（root，可用负值）
   --jobid, -J [id]           指定任务 ID
+  --wait-time [time]         等待提交的任务或 -J 指定任务最多这么久，
+                             然后输出其 -i 详情（等待任务推荐使用）
   --daemon / --start-service / --only-daemon   服务端管理（root）
 
 动作：

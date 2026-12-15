@@ -4,10 +4,12 @@
 
     Please find the license in the provided COPYING file.
 */
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/time.h>
@@ -407,14 +409,13 @@ void c_check_version() {
     error("Error calling the 2nd recv_msg in c_check_version");
 }
 
-void c_show_info() {
+/* Read the INFO response stream until the server closes the connection.
+ * Any STATE_CHANGED notification that was queued on a --wait-time connection
+ * before the INFO request is simply skipped: the INFO payload is the
+ * authoritative task state. */
+static void c_read_info_response(void) {
   struct Msg m = default_msg();
   int res;
-
-  m.type = INFO;
-  m.jobid = command_line.jobid;
-
-  send_msg(server_socket, &m);
 
   while (1) {
     res = recv_msg(server_socket, &m);
@@ -451,6 +452,93 @@ void c_show_info() {
        * too, so reading /proc again would duplicate the same numbers. */
     }
   }
+}
+
+void c_show_info() {
+  struct Msg m = default_msg();
+
+  m.type = INFO;
+  m.jobid = command_line.jobid;
+
+  send_msg(server_socket, &m);
+  c_read_info_response();
+}
+
+static int64_t monotonic_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+/* --wait-time: register for state notifications on the current connection,
+ * wait until the job reaches a terminal state or wait_time seconds elapse,
+ * then fetch and print the same detailed info as `-i JOBID` over that same
+ * connection. Returns 1 if the job does not exist, 0 otherwise. */
+int c_wait_time_show_info(int jobid, int64_t wait_time) {
+  struct Msg m = default_msg();
+  int64_t deadline;
+  int res;
+  int state;
+
+  deadline = monotonic_ms() + wait_time * 1000;
+  if (deadline < monotonic_ms())
+    deadline = INT64_MAX;
+
+  m.type = WAIT_STATE;
+  m.jobid = jobid;
+  send_msg(server_socket, &m);
+
+  /* The server always sends the current state immediately in reply. */
+  res = recv_msg(server_socket, &m);
+  if (res == -1 || res == 0 || res != (int)sizeof(m))
+    error("Error waiting for the server");
+  if (m.type != STATE_CHANGED)
+    error("Error waiting for the server (unexpected message %i)", m.type);
+  state = (int)m.u.state_info.state;
+  if (state < 0) {
+    printf("Error: job %i does not exist.\n", jobid);
+    return 1;
+  }
+
+  while (state != FINISHED && state != SKIPPED) {
+    int64_t remain = deadline - monotonic_ms();
+    fd_set rfds;
+    struct timeval tv;
+    int selres;
+
+    if (remain <= 0)
+      break;
+    FD_ZERO(&rfds);
+    FD_SET(server_socket, &rfds);
+    tv.tv_sec = (time_t)(remain / 1000);
+    tv.tv_usec = (suseconds_t)((remain % 1000) * 1000);
+    selres = select(server_socket + 1, &rfds, NULL, NULL, &tv);
+    if (selres < 0) {
+      if (errno == EINTR)
+        continue;
+      error("Error in select while waiting for job %i", jobid);
+    }
+    if (selres == 0)
+      break; /* wait-time elapsed; job keeps running */
+    res = recv_msg(server_socket, &m);
+    if (res == -1 || res == 0 || res != (int)sizeof(m))
+      error("Error waiting for the server");
+    if (m.type != STATE_CHANGED)
+      continue;
+    state = (int)m.u.state_info.state;
+    if (state < 0) {
+      printf("Error: job %i does not exist.\n", jobid);
+      return 1;
+    }
+  }
+
+  /* Reuse the server's existing -i detail path on the same connection. */
+  m = default_msg();
+  m.type = INFO;
+  m.jobid = jobid;
+  send_msg(server_socket, &m);
+  c_read_info_response();
+  return 0;
 }
 
 void c_refresh_user() {

@@ -13,6 +13,7 @@ LocalTasker comes from the Task Spooler family of job spoolers, but it is no lon
 - **Resource control** — cgroups v1/v2 CPU quotas and freezer-based pause/resume; optional NUMA-aware CPU binding with cpuset and automatic defragmentation.
 - **Scheduling** — dependencies (`-D` / `-W`), wall-time limits with auto-pause and requeue (`--wtime`, `--add-wtime`), delayed start (`--at`), labels and priorities.
 - **Visibility** — `-l` / `-A`, `-i`, `-s`, `-M json|tab|default`, `-t`, `-c`, `-o`, `--find-by-pid`.
+- **Waiting with state notifications** — `--wait-time` submits or attaches to a job, pushes state changes over the Unix socket (no polling), and returns the same detailed info as `-i` on completion or timeout; a timeout never cancels or kills the job.
 - **Resource monitoring** — `-i` reports whole-job CPU user/system/total, CPU efficiency (may exceed 100% for MPI), sampled RSS average/peak/current, and main-PID VIRT. CPU comes from the job cgroup, so it covers every rank/child/thread; RSS is polled at a configurable low frequency.
 - **Automation** — `--on-finish` hooks with placeholders, `--n-retry`, stuck-job health checks, server-side environment flags.
 - **Simple operations** — all server settings in `config.ini`, host detection via `./make.py`, `--daemon` / `--start-service` / `--only-daemon`, single-instance guard.
@@ -40,6 +41,7 @@ The upstream project lives at [justanhduc/task-spooler](https://github.com/justa
 | Server lock | `--lock-lt`, `--unlock-lt` | Lock the queue for maintenance |
 | Service management | `--start-service`, `--only-daemon` | Client-side auto-launch and single-instance enforcement |
 | Strict slot requests | `-N` (minimum 1) | The client rejects `-N 0` before contacting the server |
+| Bounded waiting with live state | `--wait-time` | Submit or attach to a job, wait up to a timeout with socket state notifications, and print full `-i` info; timeout leaves the job running |
 
 Inherited from Task Spooler and still present: `-l`, `-t`, `-c`, `-p`, `-o`, `-i`, `-s`, `-r`, `-w`, `-k`, `-T`, `-u`, `-U`, `-S`, `-C`, `-K`, `-D`, `-W`, `-L`, `-N`, `-d`, `-B`, `-n`, `-z`, `-O`, `-f`, `-M`, `-a`, `-F`, `-R`, `-q`. Upstream-only GPU auto-allocation (`-G`, `-g`, `TS_VISIBLE_DEVICES`) and e-mail notification (`-m`, `TS_MAILTO`) are not part of LocalTasker.
 
@@ -52,10 +54,40 @@ sudo ./local-taskerhub --daemon    # start the server (root only)
 ./local-tasker sleep 30            # enqueue a job
 ./local-tasker -r <id>             # remove a job
 ./local-tasker -k <id>             # kill a running job
-./local-tasker -w <id>             # wait for a job to finish
+./local-tasker --wait-time 300 sleep 30   # submit and wait up to 300s (recommended)
+./local-tasker -J <id> --wait-time 300    # wait for an existing job up to 300s
 ```
 
+**If you need to wait for a job, prefer `--wait-time` over `-w` or polling.**
+It keeps a bounded wait, receives state changes as server notifications, and
+prints the full task state on finish or timeout.
+
 When nothing is listening and the client runs as root, `local-tasker` launches `local-taskerhub` on demand.
+
+### Waiting for jobs with `--wait-time`
+
+```bash
+./local-tasker --wait-time 300 ./run.sh        # option before the command
+./local-tasker ./run.sh --wait-time 300        # ... or after the command
+./local-tasker -J 1001 --wait-time 300         # wait for an existing job
+```
+
+- The command returns the same detailed output as `-i <id>` when the job
+  finishes, fails, is killed, or when the timeout expires.
+- On timeout the current state is always returned (queued, running, paused,
+  finished, ...), with details appropriate to that state. The job itself is
+  never cancelled or killed by a timeout.
+- An already-finished job returns immediately. A job that no longer exists
+  reports an error with a non-zero exit status.
+- State changes are delivered by the server over the Unix socket; clients do
+  not poll. Multiple clients can wait for the same job with independent
+  connections and timeouts, and one client disconnecting does not affect the
+  others.
+- The time argument is either a plain number of seconds (`300`) or a number
+  with a unit suffix: `s`, `m`, `h`, `d`, `w`; decimals and combinations such
+  as `0.5m` or `1m30s` are accepted.
+- `--wait-time` works with the debug channel (`make DEBUG=1`) for testing
+  without root.
 
 ### On-finish callback example
 
@@ -167,7 +199,7 @@ Client-side environment variables still exist:
 | `LT_ENV` | *(unset)* | Command that gathers job info at enqueue |
 | `TMPDIR` | `/tmp` | Fallback directory for output files |
 
-For users migrating from older "Task Spooler PLUS 2.x" builds, `docs/origin-and-usage.md` documents the environment-variable map, database and socket changes, cgroup prefixes and the protocol pairing (client and server must be replaced together; protocol version 734).
+For users migrating from older "Task Spooler PLUS 2.x" builds, `docs/origin-and-usage.md` documents the environment-variable map, database and socket changes, cgroup prefixes and the protocol pairing (client and server must be replaced together; protocol version 735).
 
 ## How it works
 
@@ -245,6 +277,8 @@ Long option actions:
   --n-retry [N]              Max retries if a job fails within 15 sec
   --add-wtime [time]         Add/subtract wall time (root, negative OK)
   --jobid, -J [id]           Specify job ID
+  --wait-time [time]         Wait up to this long for a submitted/-J job,
+                             then show its -i details (recommended for waiting)
   --daemon / --start-service / --only-daemon   Server management (root)
 
 Actions:

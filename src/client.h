@@ -32,6 +32,7 @@ int c_wait_newjob_ok(void);
 void c_get_state(void);
 void c_swap_jobs(void);
 void c_show_info(void);
+int c_wait_time_show_info(int jobid, int64_t wait_time);
 void c_show_last_id(void);
 char *build_command_string(void);
 void c_send_max_slots(int max_slots);

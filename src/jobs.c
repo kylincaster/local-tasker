@@ -197,6 +197,7 @@ int config_running(struct Job *p) {
         }
     }
 #endif
+    check_notify_list(p->jobid);
     return 0;
 }
 
@@ -235,6 +236,7 @@ void s_relegate_job(struct Job *p) {
      * A job that was already PAUSE is already counted: don't double-add. */
     if (was_running && p->user != NULL)
         p->user->queue++;
+    check_notify_list(p->jobid);
 }
 
 /* A dependency is satisfied only when it reached a terminal state
@@ -399,6 +401,7 @@ void s_check_running_health(void) {
                 cpu_bind_defrag_start();
 #endif
             printf("Job[%d] -> ABNORMAL (slots freed)\n", p->jobid);
+            check_notify_list(p->jobid);
         } else {
             p->health_state = 1;  /* HEALTH_NORMAL */
             printf("Job[%d] -> HEALTH_NORMAL\n", p->jobid);
@@ -439,7 +442,6 @@ int s_update_slots_usage() {
                 {
                     int dead_jobid = p->jobid;
                     job_finished(&r, dead_jobid);
-                    check_notify_list(dead_jobid);
                 }
             }
         }
@@ -750,6 +752,7 @@ void s_mark_job_running(int jobid) {
     }
     if (is_sleep(p) == 1) {
         p->state = PAUSE;
+        check_notify_list(p->jobid);
         return;
     }
     if (config_running(p)) {
@@ -765,6 +768,7 @@ int wake_hold_client() {
     p = findjob_holding_client();
     if (p) {
         p->state = QUEUED;
+        check_notify_list(p->jobid);
         return p->jobid;
     }
     return -1;
@@ -1261,6 +1265,8 @@ void s_delete_job(int jobid) {
     struct Job *p = (struct Job *)vec_remove(&active_jobs, (size_t)idx);
     delete_DB(jobid, "Jobs");
     destroy_job(p);
+    /* Release any --wait-time/-w waiters with "job no longer exists". */
+    check_notify_list(jobid);
 }
 
 /* -1 if no one should be run. */
@@ -1475,6 +1481,7 @@ void job_finished(const struct Result *result, int jobid) {
     vec_remove(&active_jobs, (size_t)idx);
 
     new_finished_job(p);
+    check_notify_list(jobid);
 }
 
 
@@ -1789,7 +1796,6 @@ int s_remove_job(int s, int *jobid, struct User *client,
     p->state = FINISHED;
     p->result.errorlevel = -1;
     notify_errorlevel(p);
-    check_notify_list(*jobid);
 
     /* Remove from the appropriate vec */
     if (in_active) {
@@ -1822,6 +1828,10 @@ int s_remove_job(int s, int *jobid, struct User *client,
         delete_DB(p->jobid, "Finished");
         destroy_job(p);
     }
+
+    /* A destroyed queued job is gone for waiters; a paused job moved to the
+     * finished list is reported with its terminal state. */
+    check_notify_list(*jobid);
 
     m.type = REMOVEJOB_OK;
     send_msg(s, &m);

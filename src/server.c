@@ -641,6 +641,11 @@ static void end_server(int ls) {
 static void remove_connection(int index) {
   int i;
 
+  /* A connection may still be registered as a --wait-time/-w notification
+   * waiter (e.g. the client timed out and moved on to INFO on the same
+   * socket). Drop its waiter entry before its descriptor is reused. */
+  s_remove_notification(client_cs[index].socket);
+
   if (client_cs[index].hasjob) {
     s_delete_job(client_cs[index].jobid);
   }
@@ -682,7 +687,6 @@ static void clean_after_client_disappeared(int socket, int index) {
 
         warning("JobID %i quit while running.", jobid);
         job_finished(&r, jobid);
-        check_notify_list(jobid);
     } else if (p) {
         /* Queued/delink job — just remove from queue */
         warning("JobID %i removed (client disconnected before running).", jobid);
@@ -975,7 +979,10 @@ static enum Break client_read(int index) {
                 }
             }
 
-            if (jp->state == DELINK) jp->state = RUNNING;
+            if (jp->state == DELINK) {
+                jp->state = RUNNING;
+                check_notify_list(jp->jobid);
+            }
             jp->client_socket = s;
             client_cs[index].hasjob = 1;
             client_cs[index].jobid = m.jobid;
@@ -1007,9 +1014,6 @@ static enum Break client_read(int index) {
     if (client_cs[index].hasjob && jp != NULL
         && jp->state != FINISHED && jp->state != SKIPPED) {
         job_finished(&m.u.result, jobid);
-
-        /* For the dependencies */
-        check_notify_list(jobid);
     } else {
         warning("Ignoring duplicate or late ENDJOB for jobid %i", jobid);
     }
@@ -1070,6 +1074,9 @@ static enum Break client_read(int index) {
     break;
   case WAIT_RUNNING_JOB:
     s_wait_running_job(s, m.jobid);
+    break;
+  case WAIT_STATE:
+    s_wait_state(s, m.jobid);
     break;
   case COUNT_RUNNING:
     s_count_running_jobs(s, user, &auth);

@@ -240,6 +240,8 @@ void default_command_line(void) {
   command_line.start_time = 0;
   command_line.wall_time = DEFAULT_MAX_WALL_TIME; // in hours
   command_line.schedule_time = 0;
+  command_line.wait_time = 0;
+  command_line.has_wait_time = 0;
   command_line.jobid = 0;
   command_line.list_format = DEFAULT;
   command_line.only_daemon = 0;

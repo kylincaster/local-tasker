@@ -61,7 +61,8 @@ enum Request {
   c_UNSET_ENV,
   c_FIND_PID,
   c_SHOW_CREDENTIAL,
-  c_UNLOCK_TAG
+  c_UNLOCK_TAG,
+  c_WAIT_TIME
 };
 
 /* Actions local-taskerhub can perform against an already running server
@@ -117,6 +118,8 @@ struct CommandLine {
   time_t start_time;
   int64_t wall_time;
   int64_t schedule_time;
+  int64_t wait_time;      /* --wait-time seconds */
+  int has_wait_time;      /* 1 if --wait-time was given */
   enum ListFormat list_format;
 };
 

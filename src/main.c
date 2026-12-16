@@ -4,7 +4,9 @@
 
     Please find the license in the provided COPYING file.
 */
+#include <errno.h>
 #include <getopt.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +56,8 @@ static void print_help(const char *cmd) {
   printf("  --no-bind-defrag Disable CPU defrag\n");
   printf("  -k, --shutdown  Ask the running server to shut down (root only)\n");
   printf("  -X, --refresh-config  Reload user sections of config.ini (root only)\n");
+  printf("  --reset-slots N  Set the service-wide slot limit to N (root only;\n"
+         "                   requeues running jobs if they exceed the new limit)\n");
   printf("  -V              Show version\n");
   printf("  -h, --help      Show this help\n");
 }
@@ -65,6 +69,7 @@ static struct option longOptions[] = {{"daemon", no_argument, NULL, 0},
                                       {"no-bind-defrag", no_argument, NULL, 0},
                                       {"shutdown", no_argument, NULL, 'k'},
                                       {"refresh-config", no_argument, NULL, 'X'},
+                                      {"reset-slots", required_argument, NULL, 0},
                                       {"config", required_argument, NULL, 'C'},
                                       {"help", no_argument, NULL, 'h'},
                                       {NULL, 0, NULL, 0}};
@@ -91,6 +96,17 @@ static void parse_server_opts(int argc, char **argv) {
         command_line.no_cpu_binding = 1;
       } else if (strcmp(longOptions[optionIdx].name, "no-bind-defrag") == 0) {
         command_line.no_bind_defrag = 1;
+      } else if (strcmp(longOptions[optionIdx].name, "reset-slots") == 0) {
+        char *end = NULL;
+        long long value;
+        errno = 0;
+        value = strtoll(optarg, &end, 10);
+        if (optarg[0] == '\0' || end == NULL || *end != '\0'
+            || errno == ERANGE || value < 0 || value > INT_MAX)
+          error("Error: --reset-slots requires an integer N >= 0 (got '%s').\n",
+                optarg);
+        command_line.hub_action = HUB_RESET_SLOTS;
+        command_line.reset_slots = (int)value;
       } else {
         error("Error: invalid option %s", longOptions[optionIdx].name);
       }
@@ -139,8 +155,12 @@ static void hub_control_action(void) {
     error("Server not running. Start it with 'local-taskerhub --daemon'.");
 
   if (getuid() != root_UID) {
-    printf("Only the root can %s the local-tasker server\n",
-           command_line.hub_action == HUB_SHUTDOWN ? "shutdown" : "refresh config of");
+    const char *what = "refresh config of";
+    if (command_line.hub_action == HUB_SHUTDOWN)
+      what = "shutdown";
+    else if (command_line.hub_action == HUB_RESET_SLOTS)
+      what = "reset slots of";
+    printf("Only the root can %s the local-tasker server\n", what);
     close(server_socket);
     return;
   }
@@ -149,6 +169,27 @@ static void hub_control_action(void) {
     m.type = KILL_SERVER;
     send_msg(server_socket, &m);
     printf("Shutdown request sent.\n");
+    close(server_socket);
+    return;
+  }
+
+  if (command_line.hub_action == HUB_RESET_SLOTS) {
+    m.type = RESET_SLOTS;
+    m.u.max_slots = command_line.reset_slots;
+    send_msg(server_socket, &m);
+    while (1) {
+      res = recv_msg(server_socket, &m);
+      if (res <= 0 || res != (int)sizeof(m))
+        break;
+      if (m.type != LIST_LINE || m.u.size <= 0)
+        break;
+      line = malloc((size_t)m.u.size);
+      if (line == NULL)
+        break;
+      if (recv_bytes(server_socket, line, m.u.size) == m.u.size)
+        printf("%s", line);
+      free(line);
+    }
     close(server_socket);
     return;
   }

@@ -104,7 +104,8 @@ char *joblist_headers() {
            "[%s]\n%-5s %-9s %-6s %-7s %-10s %7s  %-20s  Log [run=%i/%i %.2f%%] %s\n",
            lt_service_name(),
            "ID", "State", "Proc.", "User", "Label", "Time", "Command",
-           busy_slots, max_slots, 100.0 * busy_slots / max_slots, extra);
+           busy_slots, max_slots,
+           max_slots > 0 ? 100.0 * busy_slots / max_slots : 0.0, extra);
   return line;
 }
 

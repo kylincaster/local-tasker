@@ -175,6 +175,7 @@ void s_process_runjob_ok(int jobid, char *oname, int pid);
 void s_send_runjob(int s, int jobid);
 void s_send_newjob_ok(int socket, int jobid);
 void s_set_max_slots(int s, int new_max_slots);
+void s_reset_slots(int s, int new_max_slots);
 void s_get_max_slots(int s);
 void s_kill_all_jobs(int s, struct User *user,
                      const struct WorkTreeAuth *auth);

@@ -67,7 +67,7 @@ enum Request {
 
 /* Actions local-taskerhub can perform against an already running server
  * without starting a daemon of its own. */
-enum HubAction { HUB_NONE, HUB_SHUTDOWN, HUB_REFRESH };
+enum HubAction { HUB_NONE, HUB_SHUTDOWN, HUB_REFRESH, HUB_RESET_SLOTS };
 
 struct CommandLine {
   enum Request request;
@@ -80,6 +80,7 @@ struct CommandLine {
   int *depend_on; /* -1 means depend on previous */
   int depend_on_size;
   int max_slots;
+  int reset_slots;       /* --reset-slots N (server hub control) */
   int jobid;
   int jobid2;
   int wait_enqueuing;

@@ -174,7 +174,7 @@ slots = 4                        # max_wall_time 继承自 [user:root]
 - 文件里的相对路径按 config 文件所在目录解析。
 - 用户名通过 `getpwnam()` 解析为 UID，文件里不需要写 UID。
 
-生效的配置会在启动时打印，所以每次运行都可复现、可断言。`local-tasker -X`（需要 root）在运行时重新读取 `config.ini`：用户段可以调整顺序、新增或修改，但不能删除已有用户，全局设置保持启动时的值不变。`local-taskerhub -X` / `--refresh-config` 可以直接做同样的事；`local-taskerhub -k` / `--shutdown` 则请求正在运行的服务器退出。这两个 hub 操作都仅限 root，且服务器未运行时不会启动新进程。
+生效的配置会在启动时打印，所以每次运行都可复现、可断言。`local-tasker -X`（需要 root）在运行时重新读取 `config.ini`：用户段可以调整顺序、新增或修改，但不能删除已有用户，全局设置保持启动时的值不变。`local-taskerhub -X` / `--refresh-config` 可以直接做同样的事；`local-taskerhub -k` / `--shutdown` 则请求正在运行的服务器退出；`local-taskerhub --reset-slots N`（仅 root，`N >= 0`）可在运行时重设服务总槽位数，若运行中任务占用的槽位超过新上限，会按“运行时间短优先、单任务槽位多优先”的规则尽可能少地暂停并重新排队任务（优先选择单个即可满足限制的方案）。这些 hub 操作都仅限 root，且服务器未运行时不会启动新进程。
 
 客户端侧的环境变量仍然存在：
 
@@ -275,6 +275,7 @@ usage: ./local-tasker [action] [-nfd] [-L <lab>] [-D <id>] [cmd...]
   -K    停止服务端（root）   -C    清空已完成任务
   hub:  -k / --shutdown     停止正在运行的服务器（root）
         -X / --refresh-config  重载用户配置段（root）
+        --reset-slots N        重设服务总槽位数为 N（root，N >= 0）
   -l    列出任务（默认）     -S [n] 查看/设置最大槽位数（root）
   -t/-c/-p/-o/-i/-s [id]      末尾日志 / 完整输出 / PID / 输出路径 / 信息+资源 / 状态
   -r/-w/-k [id]               删除 / 等待 / 发送 SIGTERM

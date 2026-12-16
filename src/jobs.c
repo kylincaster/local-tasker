@@ -1897,6 +1897,219 @@ void destroy_finished_job(struct Job *j) {
     destroy_job(j);
 }
 
+/* Candidate for requeueing when --reset-slots lowers the service-wide slot
+ * limit. Priority: shorter running time first, then larger slot usage, then
+ * lower jobid for determinism. */
+struct ResetCandidate {
+    struct Job *job;
+    int slots;
+    time_t runtime;
+    int jobid;
+};
+
+static int reset_cand_cmp(const void *pa, const void *pb) {
+    const struct ResetCandidate *a = (const struct ResetCandidate *)pa;
+    const struct ResetCandidate *b = (const struct ResetCandidate *)pb;
+    if (a->runtime < b->runtime) return -1;
+    if (a->runtime > b->runtime) return 1;
+    if (a->slots > b->slots) return -1;
+    if (a->slots < b->slots) return 1;
+    if (a->jobid < b->jobid) return -1;
+    if (a->jobid > b->jobid) return 1;
+    return 0;
+}
+
+static int reset_int_cmp_asc(const void *pa, const void *pb) {
+    int a = *(const int *)pa;
+    int b = *(const int *)pb;
+    return (a > b) - (a < b);
+}
+
+static int reset_slot_value_index(const int *values, int n, int value) {
+    int lo = 0;
+    int hi = n - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (values[mid] == value) return mid;
+        if (values[mid] < value) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
+/* Sum of the r largest values still present in the frequency table. */
+static long long reset_top_r_sum(const int *values, const int *counts,
+                                 int nvalues, int r) {
+    long long sum = 0;
+    for (int i = nvalues - 1; i >= 0 && r > 0; --i) {
+        int take = counts[i] < r ? counts[i] : r;
+        sum += (long long)take * values[i];
+        r -= take;
+    }
+    return sum;
+}
+
+/* Choose running jobs to requeue so that their slots cover `excess`, pausing
+ * as few jobs as possible. Among solutions with the minimum job count, prefer
+ * the lexicographically earliest subset in priority order (shorter runtime,
+ * larger slots). The minimum count is first found from the largest slot
+ * counts; a greedy selection with a suffix feasibility check then yields the
+ * preferred subset of that size. This naturally picks a single job whenever
+ * one job can cover the excess. */
+static int select_reset_jobs(struct Job **out, int max_out, int excess) {
+    if (excess <= 0 || max_out <= 0) return 0;
+
+    size_t n = vec_size(&active_jobs);
+    struct ResetCandidate *cand =
+        (struct ResetCandidate *)calloc(n > 0 ? n : 1, sizeof(*cand));
+    if (cand == NULL) return 0;
+
+    int m = 0;
+    for (size_t i = 0; i < n && m < max_out; ++i) {
+        struct Job *p = (struct Job *)vec_get(&active_jobs, i);
+        if (p->state != RUNNING) continue;
+        cand[m].job = p;
+        cand[m].slots = normalize_num_slots(p->num_slots);
+        cand[m].runtime = get_work_time_by_job(p);
+        cand[m].jobid = p->jobid;
+        m++;
+    }
+    if (m == 0) {
+        free(cand);
+        return 0;
+    }
+
+    qsort(cand, (size_t)m, sizeof(*cand), reset_cand_cmp);
+
+    int *values = (int *)malloc((size_t)m * sizeof(int));
+    int *counts = (int *)calloc((size_t)m, sizeof(int));
+    if (values == NULL || counts == NULL) {
+        free(values);
+        free(counts);
+        free(cand);
+        return 0;
+    }
+
+    for (int i = 0; i < m; ++i) values[i] = cand[i].slots;
+    qsort(values, (size_t)m, sizeof(int), reset_int_cmp_asc);
+    int nvalues = 0;
+    for (int i = 0; i < m; ++i) {
+        if (nvalues == 0 || values[i] != values[nvalues - 1])
+            values[nvalues++] = values[i];
+    }
+    for (int i = 0; i < m; ++i) {
+        int idx = reset_slot_value_index(values, nvalues, cand[i].slots);
+        if (idx >= 0) counts[idx]++;
+    }
+
+    /* Minimum number of jobs whose slots can cover the excess. */
+    long long acc = 0;
+    int minimum = 0;
+    for (int i = nvalues - 1; i >= 0 && acc < excess; --i) {
+        int available = counts[i];
+        while (available > 0 && acc < excess) {
+            acc += values[i];
+            minimum++;
+            available--;
+        }
+    }
+    if (minimum == 0) {
+        free(values);
+        free(counts);
+        free(cand);
+        return 0;
+    }
+
+    int picked = 0;
+    int remaining = minimum;
+    long long selected_sum = 0;
+    for (int i = 0; i < m && remaining > 0 && selected_sum < excess; ++i) {
+        /* counts now describes the suffix after i. */
+        int idx = reset_slot_value_index(values, nvalues, cand[i].slots);
+        if (idx >= 0 && counts[idx] > 0) counts[idx]--;
+
+        long long need = (long long)excess - selected_sum;
+        int take = 0;
+        if ((long long)cand[i].slots >= need) {
+            take = 1;
+        } else if (remaining > 1) {
+            long long best_rest =
+                reset_top_r_sum(values, counts, nvalues, remaining - 1);
+            if (selected_sum + (long long)cand[i].slots + best_rest >= excess)
+                take = 1;
+        }
+        if (take) {
+            if (picked < max_out) out[picked++] = cand[i].job;
+            selected_sum += cand[i].slots;
+            remaining--;
+        }
+    }
+
+    free(values);
+    free(counts);
+    free(cand);
+    return picked;
+}
+
+/* Root-only --reset-slots N: set the service-wide limit (N >= 0) and, if the
+ * currently running jobs occupy more slots than the new limit, requeue the
+ * minimum number of RUNNING jobs needed to fit, preferring shorter-running
+ * jobs with larger slot usage. Requeued jobs are moved to the tail of the
+ * queue exactly like `local-tasker --requeue`. */
+void s_reset_slots(int s, int new_max_slots) {
+    if (new_max_slots < 0) {
+        if (s > 0) send_list_line(s, "Error: --reset-slots requires N >= 0\n");
+        return;
+    }
+
+    /* Synchronise accounting and reap any already-finished work first. */
+    s_update_slots_usage();
+    max_slots = new_max_slots;
+
+    if (s > 0) {
+        snprintf(buff, 255, "Reset the number of slots: %d\n", max_slots);
+        send_list_line(s, buff);
+    }
+
+    int excess = busy_slots - max_slots;
+    if (excess > 0) {
+        size_t n = vec_size(&active_jobs);
+        struct Job **selected = NULL;
+        int count = 0;
+        if (n > 0) {
+            selected = (struct Job **)calloc(n, sizeof(*selected));
+            if (selected != NULL)
+                count = select_reset_jobs(selected, (int)n, excess);
+        }
+
+        for (int i = 0; i < count; ++i) {
+            struct Job *p = selected[i];
+            int jobid = p->jobid;
+            int slots = p->num_slots;
+            time_t runtime = get_work_time_by_job(p);
+
+            s_relegate_job(p);
+
+            /* Move to the tail of the queue, like --requeue. */
+            int idx = findjob_idx(jobid);
+            if (idx >= 0) {
+                vec_remove(&active_jobs, (size_t)idx);
+                vec_push(&active_jobs, p);
+                movebottom_DB(jobid);
+            }
+            if (s > 0) {
+                snprintf(buff, 255,
+                         "Job [%d] requeued (slots=%d, runtime=%lds)\n",
+                         jobid, slots, (long)runtime);
+                send_list_line(s, buff);
+            }
+        }
+        free(selected);
+    }
+
+    s_update_slots_usage();
+}
+
 /* This is called when a job finishes */
 void s_set_max_slots(int s, int new_max_slots) {
     if (new_max_slots > 0) {

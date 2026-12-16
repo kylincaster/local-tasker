@@ -80,8 +80,11 @@ Refresh the user configuration file (root only). User sections may be
 reordered, added or edited; removing a configured user is rejected, and global
 settings keep their startup values. The same action is available directly as
 \fBlocal-taskerhub \-X\fR / \fB\-\-refresh\-config\fR; \fBlocal-taskerhub \-k\fR /
-\fB\-\-shutdown\fR stops a running server. Both hub actions are root only and
-never start a daemon when none is running.
+\fB\-\-shutdown\fR stops a running server. \fBlocal-taskerhub \-\-reset\-slots\fR
+\fIN\fR (root only, N >= 0) sets the service-wide slot limit at runtime; if
+running jobs then occupy more than N slots, the minimum number of jobs needed
+is requeued, preferring shorter-running jobs and larger slot users. All hub
+actions are root only and never start a daemon when none is running.
 .TP
 \fB\-q\fR
 Show the last enqueued job ID.

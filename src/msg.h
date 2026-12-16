@@ -10,7 +10,11 @@
 #include "jobs.h"
 #include "worktree.h"
 
-/* v735: appended WAIT_STATE (client -> server: register a state-notification
+/* v736: appended RESET_SLOTS (root-only hub control: set the service-wide
+ *       slot limit and requeue running jobs if they now exceed it). The struct
+ *       layout itself is unchanged.
+ *
+ * v735: appended WAIT_STATE (client -> server: register a state-notification
  *       waiter) and STATE_CHANGED (server -> client: job state changed, or
  *       state < 0 when the job no longer exists). The struct layout itself is
  *       unchanged.
@@ -24,7 +28,7 @@
  *       (m.u.runjob.env_size); ANSWER_STATE carries m.u.state_info.failed.
  *       A pre-733 client would desync on the trailing RUNJOB bytes, so it must
  *       fail the version check instead. */
-enum { CMD_LEN = 500, PROTOCOL_VERSION = 735 };
+enum { CMD_LEN = 500, PROTOCOL_VERSION = 736 };
 
 enum MsgTypes {
   KILL_SERVER,
@@ -101,6 +105,10 @@ enum MsgTypes {
    * negative state means the job is no longer in the task lists. Added v735. */
   WAIT_STATE,
   STATE_CHANGED,
+  /* Root-only hub control --reset-slots N: set the service-wide slot limit
+   * (N >= 0) and requeue running jobs as needed to fit the new limit. Uses
+   * m.u.max_slots. Added v736; appended so older numbering stays stable. */
+  RESET_SLOTS,
 };
 
 enum ListFormat { DEFAULT, JSON, TAB };

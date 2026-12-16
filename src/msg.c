@@ -224,6 +224,7 @@ void default_command_line(void) {
   command_line.depend_on_size = 0;
   command_line.depend_on = NULL; /* -1 means depend on previous */
   command_line.max_slots = 1;
+  command_line.reset_slots = 0;
   command_line.wait_enqueuing = 1;
   command_line.num_slots = 1;
   command_line.require_elevel = 0;

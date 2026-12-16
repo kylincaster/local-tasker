@@ -1098,6 +1098,14 @@ static enum Break client_read(int index) {
     close(s);
     remove_connection(index);
     break;
+  case RESET_SLOTS:
+    if (user == USER(0))
+      s_reset_slots(s, m.u.max_slots);
+    else
+      send_list_line(s, "Error: only root can reset slots\n");
+    close(s);
+    remove_connection(index);
+    break;
   case GET_MAX_SLOTS:
     s_get_max_slots(s);
     break;

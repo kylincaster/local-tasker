@@ -185,7 +185,7 @@ Rules, all enforced at startup:
 - Relative paths resolve against the config file's directory.
 - Usernames are resolved to UIDs via `getpwnam()`, so no UIDs appear in the file.
 
-The effective configuration is printed at startup, so runs are reproducible and assertable. `local-tasker -X` (root only) re-reads `config.ini` at runtime: user sections may be reordered, added or edited, but no configured user may be removed, and global settings stay at their startup values. `local-taskerhub -X` / `--refresh-config` does the same directly; `local-taskerhub -k` / `--shutdown` asks the running server to exit. Both hub actions are root-only and never start a new daemon when none is running.
+The effective configuration is printed at startup, so runs are reproducible and assertable. `local-tasker -X` (root only) re-reads `config.ini` at runtime: user sections may be reordered, added or edited, but no configured user may be removed, and global settings stay at their startup values. `local-taskerhub -X` / `--refresh-config` does the same directly; `local-taskerhub -k` / `--shutdown` asks the running server to exit; `local-taskerhub --reset-slots N` (root only, `N >= 0`) resets the service-wide slot limit at runtime. If running jobs then occupy more than N slots, as few jobs as possible are requeued (shorter runtime first, then larger slot usage; a single job that covers the excess is preferred). All hub actions are root-only and never start a new daemon when none is running.
 
 Client-side environment variables still exist:
 
@@ -286,6 +286,7 @@ Actions:
   -K    Stop server (root)        -C    Clear finished jobs
   Hub:  -k / --shutdown           stop the running server (root)
         -X / --refresh-config     reload user sections (root)
+        --reset-slots N           reset service slots to N (root, N >= 0)
   -l    List jobs (default)       -S [n] Get/set max slots (root)
   -t/-c/-p/-o/-i/-s [id]          Tail / full output / PID / output path / info+resources / state
   -r/-w/-k [id]                   Remove / wait / SIGTERM

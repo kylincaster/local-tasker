@@ -19,6 +19,9 @@
 #define MAXCONN_LIMIT 8192
 #define USER_LIMIT_NAME_MAX 256
 #define CONFIG_PATH_MAX 512
+#define PIDCLEAN_MAX_PATHS 64
+#define PIDCLEAN_SELECT_MAX 256
+#define PIDCLEAN_GROUP_MAX USER_LIMIT_NAME_MAX
 
 /* Effective [global] settings after parsing and validation. */
 struct LtGlobalConfig {
@@ -42,6 +45,16 @@ struct UserLimit {
   char credential[LT_CREDENTIAL_MAX];
 };
 
+/* Optional [pidclean.mpi] section. path_count == 0 means the MPI PID Cleaner
+ * is disabled (no background thread is created), even when compiled in. */
+struct LtPidCleanConfig {
+  char select[PIDCLEAN_SELECT_MAX];
+  int timeout;                /* seconds an unowned process is tolerated */
+  char group[PIDCLEAN_GROUP_MAX];
+  int path_count;
+  char paths[PIDCLEAN_MAX_PATHS][CONFIG_PATH_MAX];
+};
+
 /* Load and validate config.ini. `explicit_path` comes from --config; NULL means
  * "config.ini next to the executable". Exits with a message on any error. */
 int config_load(const char *explicit_path);
@@ -52,6 +65,7 @@ int config_load(const char *explicit_path);
 int config_reload_users(char *errbuf, size_t errsz);
 
 const struct LtGlobalConfig *config_global(void);
+const struct LtPidCleanConfig *config_pidclean(void);
 
 /* [user:root]: its own limits and the template for unlisted users. */
 const struct UserLimit *config_root_limit(void);

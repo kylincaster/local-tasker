@@ -97,6 +97,8 @@ EOF" -L test_job sleep 10
 
 `./make.py` 会检查 CPU/NUMA 拓扑（有 hwloc 就用 hwloc，否则读 sysfs）、内核实际提供的 cgroups 版本，以及编译工具链。它给出编译模式和服务端配置的提案，逐项让你确认或修改（回车＝接受推荐值），然后写入 `config.ini` 和 `build-config.mk`，最后先执行 `make clean` 再执行 `make`（可用 `--no-clean` 跳过清理）。本机跑不了的模式下会直接标为不可用并说明原因。
 
+它还会询问是否编译可选的 **MPI PID Cleaner**，**默认不启用**；非交互场景可用 `--pid-clean` / `--no-pid-clean` 指定，选择会记录在 `build-config.mk` 的 `LT_DEFAULT_PID_CLEANER` 中。
+
 `topology.h` 是 CPU 绑定编译唯一无法缺失的产物，它由现场探测生成、不进仓库。所以生成脚本在**第一个提问之前**就先试跑一次：如果 `gen_topology.py` 在这台机器上生不出头文件（没装 hwloc/`lstopo`、拓扑读不出来），绑定模式会带着这个原因直接被标为不可用，而不是等你把问题全答完才失败。选定绑定模式后，`make.py` 会问核心如何分组——`by_l2`、`by_core`、`by_l1`、`by_l3` 或 `by_numa`，并显示每种分组得到的组数与 CPU 数；答案记进 `build-config.mk`，重跑时沿用同一套 CPU 布局。`LT_SLOTS` 也按该拓扑实际的 CPU 数给出。
 
 它从不改写 Makefile：`build-config.mk` 只提供默认值，命令行变量始终优先。重复运行是原地更新：保留你的注释，并把旧 `config.ini` 备份为 `config.ini.bak`。
@@ -127,12 +129,13 @@ make DEBUG=0                    # 强制 release
 make CGROUP_V2=1                # cgroups v2 后端
 make CGROUP_V2=0                # 强制 cgroups v1
 make LT_CPU_BIND=1              # CPU 绑定（需要 hwloc 生成的 topology.h）
+make PID_CLEANER=1              # 同时编译 MPI PID Cleaner
 make CGROUP_V2=1 LT_CPU_BIND=1  # 组合
 make clean                      # 清理对象文件和所有二进制
 ./install_make                  # 装到 /usr/local（需要 root）
 ```
 
-三个开关都是布尔值：`1/true/yes/on` 开启，`0/false/no/off` 关闭。所有变体都链接成同名二进制，所以编译完要确认产物：
+这些开关（DEBUG / CGROUP_V2 / LT_CPU_BIND / PID_CLEANER）都是布尔值：`1/true/yes/on` 开启，`0/false/no/off` 关闭。所有变体都链接成同名二进制，所以编译完要确认产物：
 
 ```bash
 ./local-tasker -V    # 例如 "Build: cgroups v1, cpu-bind off, release"
@@ -163,7 +166,19 @@ max_wall_time = 604800
 
 [user:john]
 slots = 4                        # max_wall_time 继承自 [user:root]
+
+[pidclean.mpi]                   # 可选的 MPI PID Cleaner
+select = "mpiexec|mpirun"        # 按进程名匹配的 pgrep 正则
+timeout = 300                    # 不属于任何 Job 的进程 tolerated 秒数后清理
+group = students                 # 只管理该 Linux 组用户的进程
+path =                           # 可执行文件白名单；为空则完全不启动
+    /opt/intel2026/oneapi/mpi/2021.18/bin/mpiexec.hydra
+    /opt/intel/oneapi/mpi/2021.6.0/bin/mpiexec.hydra
 ```
+
+可选的 `[pidclean.mpi]` 段会启动后台 MPI PID Cleaner 线程（每 60 秒扫描一次）。该功能**默认关闭**，需要在编译时显式启用：`./make.py` 会询问（默认否），也可以用 `--pid-clean` 或 `make PID_CLEANER=1` 启用；`make PID_CLEANER=0` 会将其完全编译掉。它用 `pgrep` 按 `select` 初筛，校验 Linux 组归属与 `/proc/PID/exe` 白名单，然后直接枚举 LocalTasker 作业的 `LOCALTASKER_*` cgroup 目录并读取 `cgroup.procs` 判断该进程（或其子进程）是否属于活动 Job。不属于任何 Job 的进程按 `timeout` 秒倒计时清理，清理时先子进程后父进程（先 SIGTERM 再 SIGKILL）终止整棵进程树，缓存用 `/proc/PID/stat` 的 starttime 防 PID 复用。`path` 为空时即使编译了功能也不会创建扫描线程。
+
+> **TODO：** cgroups v2 + MPI PID Cleaner 尚未测试。cgroup 归属扫描和清理路径目前只在 cgroups v1 上验证过。
 
 规则在启动时强制执行：
 

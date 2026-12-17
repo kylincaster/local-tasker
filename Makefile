@@ -6,7 +6,7 @@ CPPFLAGS+=$(GLIBCFLAGS) -D_DEFAULT_SOURCE
 
 # ---------- defaults confirmed by make.py ----------
 # `./make.py` detects the host and writes build-config.mk, which supplies the
-# default build mode (DEBUG / CGROUP_V2 / LT_CPU_BIND). This Makefile never runs
+# default build mode (DEBUG / CGROUP_V2 / LT_CPU_BIND / PID_CLEANER). This Makefile never runs
 # detection itself, so `make` stays fast and reproducible.
 #
 # `-include` (not `include`): a plain `make` works on a fresh checkout where the
@@ -19,6 +19,12 @@ CPPFLAGS+=$(GLIBCFLAGS) -D_DEFAULT_SOURCE
 DEBUG      ?= 0
 CGROUP_V2  ?= 0
 LT_CPU_BIND ?= 0
+# MPI PID Cleaner: disabled by default. ./make.py asks whether to enable it
+# (default no) and records the choice in build-config.mk; `make PID_CLEANER=1`
+# enables it directly, `PID_CLEANER=0` (or ENABLE_PID_CLEANER=0) compiles it
+# out completely.
+PID_CLEANER ?= 0
+ENABLE_PID_CLEANER ?= $(PID_CLEANER)
 
 # Boolean switches, normalised. `ifdef` only asks whether a variable has a
 # non-empty value, so `make DEBUG=0` used to enable a debug build and
@@ -44,6 +50,12 @@ else
 LT_USE_BIND := 0
 endif
 
+ifneq ($(filter $(ENABLE_PID_CLEANER),$(LT_TRUE)),)
+LT_USE_PID_CLEANER := 1
+else
+LT_USE_PID_CLEANER := 0
+endif
+
 # Version string compiled into every object, so `local-tasker -V`, the hub
 # banner (main.c/server_start.c) and the diagnostic-log banner (error.c) all
 # report the same `git describe` string. Empty outside a git checkout ->
@@ -61,6 +73,10 @@ ifeq ($(LT_USE_BIND),1)
 CFLAGS += -DLT_CPU_BIND
 LDFLAGS += -lpthread
 endif
+ifeq ($(LT_USE_PID_CLEANER),1)
+CFLAGS += -DENABLE_PID_CLEANER
+LDFLAGS += -lpthread
+endif
 
 # ---------- per-variant object directory ----------
 # Every variant gets its own object directory, so switching between v1/v2 and
@@ -74,6 +90,12 @@ OBJDIR := $(OBJDIR)-bind
 endif
 ifeq ($(LT_USE_DEBUG),1)
 OBJDIR := $(OBJDIR)-debug
+endif
+# Keep objects for the enabled PID Cleaner variant separate: the default stays
+# the historical obj/ naming, while PID_CLEANER=1 gets its own directory so a
+# toggle can never reuse objects built with or without the macro.
+ifeq ($(LT_USE_PID_CLEANER),1)
+OBJDIR := $(OBJDIR)-pidclean
 endif
 
 # ---------- build variant, baked into the binaries ----------
@@ -162,6 +184,9 @@ SERVER_OBJS = $(OBJDIR)/main.o \
 ifeq ($(LT_USE_BIND),1)
 SERVER_OBJS += $(OBJDIR)/cpu_bind.o
 endif
+ifeq ($(LT_USE_PID_CLEANER),1)
+SERVER_OBJS += $(OBJDIR)/pidclean.o
+endif
 
 CLIENT = local-tasker
 SERVER = local-taskerhub
@@ -232,7 +257,7 @@ $(OBJDIR)/cJSON.o : $(SRCDIR)/cjson/cJSON.c | $(OBJDIR)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -MMD -MP -c $< -o $@
 
 clean:
-	rm -rf obj obj-v2 obj-bind obj-v2-bind obj-debug \
+	rm -rf obj obj-* \
 		local-tasker local-taskerhub local-tasker-debug local-taskerhub-debug
 	-killall local-taskerhub
 

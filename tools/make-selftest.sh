@@ -220,6 +220,17 @@ grep -q 'LT_DEFAULT_DEBUG      := 0' build-config.mk \
   && ok "release mode recorded (DEBUG 0)" || no "release mode not recorded"
 grep -q 'LT_DEFAULT_CGROUP_V2  := 0' build-config.mk \
   && ok "cgroups v1 recorded" || no "cgroup version not recorded"
+grep -q 'LT_DEFAULT_PID_CLEANER := 0' build-config.mk \
+  && ok "PID Cleaner defaults to disabled" \
+  || no "PID Cleaner default is not disabled" "$(grep PID_CLEANER build-config.mk)"
+./make.py --yes --mode release --pid-clean --no-make >/dev/null 2>&1
+grep -q 'LT_DEFAULT_PID_CLEANER := 1' build-config.mk \
+  && ok "--pid-clean records the PID Cleaner choice" \
+  || no "--pid-clean not recorded" "$(grep PID_CLEANER build-config.mk)"
+./make.py --yes --mode release --no-pid-clean --no-make >/dev/null 2>&1
+grep -q 'LT_DEFAULT_PID_CLEANER := 0' build-config.mk \
+  && ok "--no-pid-clean records the PID Cleaner choice" \
+  || no "--no-pid-clean not recorded"
 
 ./make.py --yes --mode debug --no-make >/dev/null 2>&1
 grep -q 'LT_DEFAULT_DEBUG      := 1' build-config.mk \
@@ -392,6 +403,8 @@ done
 [ "$(objdir LT_CPU_BIND=1)" = "obj-bind/" ] && ok "LT_CPU_BIND=1 is on" || no "LT_CPU_BIND=1 not on"
 [ "$(objdir DEBUG=1 CGROUP_V2=1 LT_CPU_BIND=1)" = "obj-v2-bind-debug/" ] \
   && ok "combined switches get their own object dir" || no "combined switch object dir wrong"
+[ "$(objdir PID_CLEANER=1)" = "obj-pidclean/" ] \
+  && ok "PID_CLEANER=1 gets its own object dir" || no "PID_CLEANER=1 object dir wrong"
 
 # Generated defaults are used by a bare `make`, and the command line wins.
 ./make.py --yes --mode debug --no-make >/dev/null 2>&1

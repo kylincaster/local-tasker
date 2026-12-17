@@ -630,6 +630,17 @@ Loading rules, all enforced in `src/config.c`:
 
 - `[global]` and `[user:root]` are mandatory; every `[global]` key must exist.
   Missing pieces abort startup — there is no silent defaulting.
+- Optional `[pidclean.mpi]` (MPI PID Cleaner, `src/pidclean.c`) requires
+  `select` (pgrep ERE, quotes stripped), positive `timeout`, `group`, and
+  `path` (a multi-line list; empty disables the runtime thread). The build
+  macro `ENABLE_PID_CLEANER` is off by default; `./make.py` asks whether to
+  enable it (default no) and records `LT_DEFAULT_PID_CLEANER`, or use
+  `make PID_CLEANER=1` / `make PID_CLEANER=0` (enabled objects go to
+  `obj-*-pidclean`). Ownership is checked by enumerating
+  `LOCALTASKER_*` CPU/unified cgroup directories and reading their
+  `cgroup.procs` once per scan (`cgroups_collect_members()`), not per PID.
+  **TODO:** cgroups v2 + MPI PID Cleaner has not been tested yet; verification
+  so far is cgroups v1 only.
 - A user value above the matching global cap is clamped (and printed).
 - A key absent from `[user:NAME]` is inherited from `[user:root]`; a user with no
   section at all gets `[user:root]`'s limits when they connect (`src/server.c`, the

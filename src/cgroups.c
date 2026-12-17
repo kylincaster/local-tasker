@@ -1108,6 +1108,102 @@ int cgroups_get_rss_kb(const struct Job *p, int64_t *rss_kb)
 
 #endif /* !LT_DEBUG_BUILD */
 
+/* ---- LocalTasker cgroup membership enumeration ---------------------------
+ * Reads the job cgroup directories once and returns every process listed in
+ * their cgroup.procs files. This lets the cleaner build a managed-PID set
+ * from the cgroups themselves instead of probing /proc/<pid>/cgroup per pid.
+ * Debug builds have no cgroups, so they report an empty set. */
+#ifdef LT_DEBUG_BUILD
+int cgroups_collect_members(struct CgroupMember **out, size_t *out_count) {
+    *out = NULL;
+    *out_count = 0;
+    return 0;
+}
+#else
+static int cgroup_member_append(struct CgroupMember **arr, size_t *count,
+                                size_t *cap, int jobid, pid_t job_pid,
+                                pid_t proc_pid) {
+    if (*count == *cap) {
+        size_t ncap = *cap ? *cap * 2 : 64;
+        struct CgroupMember *n =
+            (struct CgroupMember *)realloc(*arr, ncap * sizeof(*n));
+        if (n == NULL) return -1;
+        *arr = n;
+        *cap = ncap;
+    }
+    (*arr)[*count].jobid = jobid;
+    (*arr)[*count].job_pid = job_pid;
+    (*arr)[*count].proc_pid = proc_pid;
+    (*count)++;
+    return 0;
+}
+
+int cgroups_collect_members(struct CgroupMember **out, size_t *out_count) {
+#ifdef CGROUP_V2
+    const char *base = CGROUP_DIR;
+#else
+    const char *base = CGROUP_V1_CPU_DIR;
+#endif
+    DIR *dir;
+    struct dirent *ent;
+    struct CgroupMember *arr = NULL;
+    size_t count = 0, cap = 0;
+    int result = 0;
+
+    *out = NULL;
+    *out_count = 0;
+    dir = opendir(base);
+    if (dir == NULL) return -1;
+
+    while ((ent = readdir(dir)) != NULL) {
+        int jobid = 0;
+        pid_t job_pid = 0;
+        int consumed = 0;
+        char path[512];
+        FILE *fp;
+        char line[128];
+
+        if (sscanf(ent->d_name, CGROUP_PATTERN "%n", &jobid, &job_pid,
+                   &consumed) != 2
+            || consumed <= 0 || ent->d_name[consumed] != '\0'
+            || jobid <= 0 || job_pid <= 0)
+            continue;
+
+        snprintf(path, sizeof(path), "%s/%s/cgroup.procs", base, ent->d_name);
+        fp = fopen(path, "r");
+        if (fp == NULL) {
+            /* A cgroup removed between readdir and open is a normal race
+             * with job cleanup; any other failure makes the scan unsafe. */
+            if (errno == ENOENT) continue;
+            result = -1;
+            break;
+        }
+        while (fgets(line, sizeof(line), fp) != NULL) {
+            char *end;
+            long v;
+            errno = 0;
+            v = strtol(line, &end, 10);
+            if (errno != 0 || end == line || v <= 0) continue;
+            if (cgroup_member_append(&arr, &count, &cap, jobid, job_pid,
+                                     (pid_t)v) != 0) {
+                result = -1;
+                break;
+            }
+        }
+        fclose(fp);
+        if (result != 0) break;
+    }
+    closedir(dir);
+    if (result != 0) {
+        free(arr);
+        return -1;
+    }
+    *out = arr;
+    *out_count = count;
+    return 0;
+}
+#endif
+
 /* ================================================================
  *  Public interface — dispatches to v1 or v2 via #ifdef
  * ================================================================ */

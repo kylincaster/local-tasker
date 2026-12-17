@@ -40,6 +40,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <stdarg.h>
+#include <regex.h>
 
 #include "config.h"
 #include "defaults.h"
@@ -47,6 +48,7 @@
 /* ---- module state ------------------------------------------------------ */
 
 static struct LtGlobalConfig g;
+static struct LtPidCleanConfig pc;
 static struct UserLimit root_limit;
 static struct UserLimit *user_limits;
 static int user_limit_count;
@@ -217,6 +219,114 @@ static int is_global_key(const char *k) {
 
 static int seen_global[8];
 static int seen_user_root;
+static int seen_pidclean_section;
+static int seen_pc_select;
+static int seen_pc_timeout;
+static int seen_pc_group;
+static int seen_pc_path;
+
+/* Strip one pair of matching surrounding quotes (the documented example uses
+ * select = "mpiexec|mpirun"). */
+static char *unquote_value(char *s) {
+  size_t n = strlen(s);
+  if (n >= 2 && ((s[0] == '"' && s[n - 1] == '"')
+                 || (s[0] == '\'' && s[n - 1] == '\''))) {
+    s[n - 1] = '\0';
+    return s + 1;
+  }
+  return s;
+}
+
+static void add_pidclean_path(const char *value, int lineno,
+                              const char *path) {
+  const char *p = value;
+  size_t len;
+
+  if (p == NULL || *p == '\0') return;
+  len = strlen(p);
+  if (len >= CONFIG_PATH_MAX) {
+    close_parse_file();
+    config_fatal("%s:%d: [pidclean.mpi] path entry is too long (%zu bytes)",
+                 path, lineno, len);
+    return;
+  }
+  if (pc.path_count >= PIDCLEAN_MAX_PATHS) {
+    close_parse_file();
+    config_fatal("%s:%d: [pidclean.mpi] too many path entries (max %d)",
+                 path, lineno, PIDCLEAN_MAX_PATHS);
+    return;
+  }
+  snprintf(pc.paths[pc.path_count], CONFIG_PATH_MAX, "%s", p);
+  pc.path_count++;
+  seen_pc_path = 1;
+}
+
+static void set_pidclean_key(const char *key, char *val, int lineno,
+                             const char *path) {
+  long long v;
+
+  if (strcmp(key, "select") == 0) {
+    char *s = unquote_value(val);
+    regex_t re;
+    int rc;
+    char err[256];
+
+    if (*s == '\0') {
+      close_parse_file();
+      config_fatal("%s:%d: [pidclean.mpi] select must not be empty",
+                   path, lineno);
+      return;
+    }
+    rc = regcomp(&re, s, REG_EXTENDED | REG_NOSUB);
+    if (rc != 0) {
+      regerror(rc, &re, err, sizeof(err));
+      close_parse_file();
+      config_fatal("%s:%d: [pidclean.mpi] invalid select regex '%s': %s",
+                   path, lineno, s, err);
+      return;
+    }
+    regfree(&re);
+    snprintf(pc.select, sizeof(pc.select), "%s", s);
+    seen_pc_select = 1;
+    return;
+  }
+  if (strcmp(key, "timeout") == 0) {
+    if (parse_pos_int(val, &v) != 0 || v > INT_MAX) {
+      close_parse_file();
+      config_fatal("%s:%d: [pidclean.mpi] timeout must be a positive integer "
+                   "in seconds (got '%s')", path, lineno, val);
+      return;
+    }
+    pc.timeout = (int)v;
+    seen_pc_timeout = 1;
+    return;
+  }
+  if (strcmp(key, "group") == 0) {
+    char *s = unquote_value(val);
+    if (*s == '\0') {
+      close_parse_file();
+      config_fatal("%s:%d: [pidclean.mpi] group must not be empty",
+                   path, lineno);
+      return;
+    }
+    snprintf(pc.group, sizeof(pc.group), "%s", s);
+    seen_pc_group = 1;
+    return;
+  }
+  if (strcmp(key, "path") == 0) {
+    /* A single `path =` key starts the whitelist; following indented lines
+     * (without '=') are collected as additional entries. An empty value is
+     * valid and means "disabled" unless continuation entries follow. */
+    pc.path_count = 0;
+    seen_pc_path = 1;
+    if (*val != '\0') add_pidclean_path(val, lineno, path);
+    return;
+  }
+
+  close_parse_file();
+  config_fatal("%s:%d: unknown key '%s' in [pidclean.mpi]",
+               path, lineno, key);
+}
 
 static void set_global(const char *key, const char *val, int lineno,
                        const char *path) {
@@ -321,8 +431,9 @@ static int parse_file(const char *path) {
   FILE *fp;
   char line[1024];
   int lineno = 0;
-  enum { SEC_NONE, SEC_GLOBAL, SEC_USER } sect = SEC_NONE;
+  enum { SEC_NONE, SEC_GLOBAL, SEC_USER, SEC_PIDCLEAN } sect = SEC_NONE;
   char cur_user[USER_LIMIT_NAME_MAX] = "";
+  int pidclean_path_block = 0;
 
   parse_fp = NULL;
   fp = fopen(path, "r");
@@ -359,18 +470,34 @@ static int parse_file(const char *path) {
       if (strcmp(name, "global") == 0) {
         sect = SEC_GLOBAL;
         cur_user[0] = '\0';
+        pidclean_path_block = 0;
       } else if (strncmp(name, "user:", 5) == 0 && name[5] != '\0') {
         sect = SEC_USER;
+        pidclean_path_block = 0;
         snprintf(cur_user, sizeof(cur_user), "%s", trim(name + 5));
         /* Register the section even when empty: a user may legitimately
          * inherit everything from [user:root] by declaring an empty section. */
         if (strcmp(cur_user, "root") == 0) seen_user_root = 1;
         limit_for(cur_user, 1);
+      } else if (strcmp(name, "pidclean.mpi") == 0) {
+        sect = SEC_PIDCLEAN;
+        cur_user[0] = '\0';
+        pidclean_path_block = 0;
+        seen_pidclean_section = 1;
       } else {
         close_parse_file();
-        config_fatal("%s:%d: unknown section '[%s]' (expected [global] or "
-                     "[user:NAME])", path, lineno, name);
+        config_fatal("%s:%d: unknown section '[%s]' (expected [global], "
+                     "[user:NAME] or [pidclean.mpi])", path, lineno, name);
       }
+      continue;
+    }
+
+    /* Multi-line path whitelist: lines without '=' inside [pidclean.mpi]
+     * while the path block is open are additional executable paths. */
+    if (sect == SEC_PIDCLEAN && pidclean_path_block
+        && strchr(s, '=') == NULL) {
+      char *linecopy = s;
+      add_pidclean_path(linecopy, lineno, path);
       continue;
     }
 
@@ -410,9 +537,15 @@ static int parse_file(const char *path) {
         config_fatal("%s:%d: unknown key '%s' in [global]", path, lineno, key);
       }
       set_global(key, val, lineno, path);
-    } else {
+    } else if (sect == SEC_USER) {
       if (strcmp(cur_user, "root") == 0) seen_user_root = 1;
       set_user_limit(cur_user, key, val, lineno, path);
+    } else {
+      /* Any key assignment ends a preceding path continuation block. */
+      pidclean_path_block = 0;
+      set_pidclean_key(key, val, lineno, path);
+      if (sect == SEC_PIDCLEAN && strcmp(key, "path") == 0)
+        pidclean_path_block = 1;
     }
   }
 
@@ -424,6 +557,23 @@ static int parse_file(const char *path) {
 
 static void finish_and_validate(const char *path) {
   int i;
+
+  /* [pidclean.mpi] is optional, but when present every required key must be
+   * there; an empty path is allowed (the cleaner is simply disabled). */
+  if (seen_pidclean_section) {
+    if (!seen_pc_select)
+      config_fatal("%s: missing required key 'select' in [pidclean.mpi]",
+                   path);
+    if (!seen_pc_timeout)
+      config_fatal("%s: missing required key 'timeout' in [pidclean.mpi]",
+                   path);
+    if (!seen_pc_group)
+      config_fatal("%s: missing required key 'group' in [pidclean.mpi]",
+                   path);
+    if (!seen_pc_path)
+      config_fatal("%s: missing required key 'path' in [pidclean.mpi]",
+                   path);
+  }
 
   /* [global] required keys */
   for (i = 0; GLOBAL_KEYS[i].name; i++) {
@@ -501,9 +651,12 @@ int config_load(const char *explicit_path) {
   char *slash;
 
   memset(&g, 0, sizeof(g));
+  memset(&pc, 0, sizeof(pc));
   g.rss_interval = DEFAULT_RSS_INTERVAL;
   memset(seen_global, 0, sizeof(seen_global));
   seen_user_root = 0;
+  seen_pidclean_section = 0;
+  seen_pc_select = seen_pc_timeout = seen_pc_group = seen_pc_path = 0;
 
   if (explicit_path != NULL && *explicit_path != '\0') {
     path = explicit_path;
@@ -556,12 +709,18 @@ int config_load(const char *explicit_path) {
  * hard error and leaves every piece of state untouched. */
 int config_reload_users(char *errbuf, size_t errsz) {
   struct LtGlobalConfig saved_g = g;
+  struct LtPidCleanConfig saved_pc = pc;
   struct UserLimit saved_root = root_limit;
   struct UserLimit *saved_limits = user_limits;
   int saved_count = user_limit_count;
   int saved_cap = user_limit_cap;
   int saved_seen[8];
   int saved_seen_root = seen_user_root;
+  int saved_seen_pidclean_section = seen_pidclean_section;
+  int saved_seen_pc_select = seen_pc_select;
+  int saved_seen_pc_timeout = seen_pc_timeout;
+  int saved_seen_pc_group = seen_pc_group;
+  int saved_seen_pc_path = seen_pc_path;
   int i;
 
   if (errbuf != NULL && errsz > 0) errbuf[0] = '\0';
@@ -571,9 +730,12 @@ int config_reload_users(char *errbuf, size_t errsz) {
   /* Parse into fresh user state. config_dir / config_path_used stay as they
    * were at startup so relative paths keep resolving the same way. */
   memset(&g, 0, sizeof(g));
+  memset(&pc, 0, sizeof(pc));
   g.rss_interval = DEFAULT_RSS_INTERVAL;
   memset(seen_global, 0, sizeof(seen_global));
   seen_user_root = 0;
+  seen_pidclean_section = 0;
+  seen_pc_select = seen_pc_timeout = seen_pc_group = seen_pc_path = 0;
   user_limits = NULL;
   user_limit_count = 0;
   user_limit_cap = 0;
@@ -586,6 +748,7 @@ int config_reload_users(char *errbuf, size_t errsz) {
       longjmp(reload_jmp, 1);
     }
     g = saved_g; /* global settings are fixed for the life of the server */
+    pc = saved_pc;
     finish_and_validate(config_path_used);
 
     for (i = 0; i < saved_count; i++) {
@@ -603,13 +766,19 @@ int config_reload_users(char *errbuf, size_t errsz) {
 
   /* Failure: put back the exact state that was live before the reload. */
   g = saved_g;
+  pc = saved_pc;
   root_limit = saved_root;
   free(user_limits);
   user_limits = saved_limits;
   user_limit_count = saved_count;
   user_limit_cap = saved_cap;
-  memcpy(seen_global, saved_seen, sizeof(saved_seen));
+  memcpy(seen_global, saved_seen, sizeof(seen_global));
   seen_user_root = saved_seen_root;
+  seen_pidclean_section = saved_seen_pidclean_section;
+  seen_pc_select = saved_seen_pc_select;
+  seen_pc_timeout = saved_seen_pc_timeout;
+  seen_pc_group = saved_seen_pc_group;
+  seen_pc_path = saved_seen_pc_path;
   if (errbuf != NULL && errsz > 0)
     snprintf(errbuf, errsz, "%s",
              reload_error[0] ? reload_error : "config reload failed");
@@ -617,6 +786,7 @@ int config_reload_users(char *errbuf, size_t errsz) {
 }
 
 const struct LtGlobalConfig *config_global(void) { return &g; }
+const struct LtPidCleanConfig *config_pidclean(void) { return &pc; }
 const struct UserLimit *config_root_limit(void) { return &root_limit; }
 
 const struct UserLimit *config_user_limit(const char *name) {
@@ -652,6 +822,15 @@ void config_dump(FILE *out) {
   fprintf(out, "  LT_MAXCONN      = %d\n", g.max_conn);
   fprintf(out, "  LT_RSS_INTERVAL = %d%s\n", g.rss_interval,
           g.rss_interval > 0 ? " s" : " (RSS sampling disabled)");
+  if (pc.path_count > 0) {
+    fprintf(out, "  PID cleaner: enabled (select=\"%s\", group=%s, timeout=%ds, "
+                 "paths=%d)\n", pc.select, pc.group, pc.timeout,
+            pc.path_count);
+    for (int i = 0; i < pc.path_count; i++)
+      fprintf(out, "    path: %s\n", pc.paths[i]);
+  } else {
+    fprintf(out, "  PID cleaner: disabled (no path configured)\n");
+  }
   fprintf(out, "  Users (slots / max_wall_time):\n");
   fprintf(out, "    %-12s %5d / %lld   (root: also the default for unlisted users)\n",
           "root", root_limit.slots, (long long)root_limit.max_wall_time);

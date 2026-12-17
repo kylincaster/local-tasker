@@ -314,8 +314,29 @@ max_wall_time = 604800
 [user:kylin]
 slots = 10
 max_wall_time = 324800
+
+[pidclean.mpi]
+select = "mpiexec|mpirun"
+timeout = 300
+group = students
+path =
+    /opt/intel/oneapi/mpi/2021.6.0/bin/mpiexec.hydra
 .fi
 .RE
+.PP
+The optional \fB[pidclean.mpi]\fR section starts the background MPI PID
+Cleaner (every 60 seconds). It selects processes with \fBpgrep\fR using
+\fBselect\fR, restricts them to members of the Linux \fBgroup\fR, checks
+\fB/proc/PID/exe\fR against the executable \fBpath\fR whitelist, and reads
+LocalTasker job cgroups to decide whether the process (or a descendant) is
+owned by an active job. Unowned matches are cleaned up (whole process tree,
+children first) after \fBtimeout\fR seconds. An empty \fBpath\fR disables the
+cleaner at runtime. The cleaner is disabled by default; \fBmake.py\fR asks
+whether to enable it (default no), or build with \fBPID_CLEANER=1\fR;
+\fBPID_CLEANER=0\fR compiles it out.
+.TP
+\fBTODO\fR
+cgroups v2 + MPI PID Cleaner has not been tested yet (verified on cgroups v1).
 .PP
 \fB[global]\fR and \fB[user:root]\fR are required, and every required global
 key must be present. \fBLT_RSS_INTERVAL\fR is optional: it sets the RSS

@@ -65,3 +65,24 @@ max_wall_time = 324800
 
 [user:test1]
 slots = 10
+
+
+# ---- MPI PID Cleaner (optional) --------------------------------------------
+# Runs a background thread every 60 s that finds MPI launcher processes matching
+# `select` (pgrep regex on process name) owned by members of Linux `group`, and
+# whose /proc/PID/exe matches the `path` whitelist. Processes that do not belong
+# to any active LocalTasker job are tracked for `timeout` seconds and then their
+# whole process tree is cleaned up (children first).
+#
+# Empty `path` disables the cleaner completely (no thread is started), even in
+# a build compiled with ENABLE_PID_CLEANER. The MPI PID Cleaner is disabled by
+# default: enable it via ./make.py's question (default no), --pid-clean, or
+# `make PID_CLEANER=1` (so the normal release build is without it unless chosen).
+#
+# [pidclean.mpi]
+# select = "mpiexec|mpirun"
+# timeout = 300
+# group = students
+# path =
+#     /opt/intel2026/oneapi/mpi/2021.18/bin/mpiexec.hydra
+#     /opt/intel/oneapi/mpi/2021.6.0/bin/mpiexec.hydra

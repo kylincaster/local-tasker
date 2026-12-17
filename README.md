@@ -110,6 +110,8 @@ Once the job ends, `job-<id>.info` holds the resolved values — handy for loggi
 
 `topology.h` is the one artefact a CPU-binding build cannot compile without, and it is generated from live host detection rather than shipped. So the generator is probed **before** the first question: if `gen_topology.py` cannot produce a header on this host (no hwloc/`lstopo`, unreadable topology), the binding modes are marked unavailable with that reason instead of failing after you have already confirmed everything. When you do pick a binding mode, `make.py` asks how cores should be grouped — `by_l2`, `by_core`, `by_l1`, `by_l3` or `by_numa`, showing the group and CPU count each gives — and remembers the answer in `build-config.mk`, so a re-run keeps the same CPU layout. `LT_SLOTS` is proposed from that topology's real CPU count.
 
+`make.py` also asks whether to compile in the optional **MPI PID Cleaner**. The default answer is **no**; use `--pid-clean` or `--no-pid-clean` to choose non-interactively. The choice is recorded as `LT_DEFAULT_PID_CLEANER` in `build-config.mk`.
+
 It never rewrites the Makefile; `build-config.mk` only supplies defaults and command-line variables always win. Re-running it updates values in place, keeps your comments and backs up the old `config.ini` to `config.ini.bak`.
 
 `config.ini` names real system users and is gitignored; `config.ini.example` is the tracked template:
@@ -138,6 +140,7 @@ make DEBUG=0                    # force a release build
 make CGROUP_V2=1                # cgroups v2 backend
 make CGROUP_V2=0                # force cgroups v1
 make LT_CPU_BIND=1              # CPU binding (needs hwloc-generated topology.h)
+make PID_CLEANER=1              # also compile in the MPI PID Cleaner
 make CGROUP_V2=1 LT_CPU_BIND=1  # combined
 make clean                      # remove objects and all binaries
 ./install_make                  # install to /usr/local (root required)
@@ -174,7 +177,30 @@ max_wall_time = 604800
 
 [user:john]
 slots = 4                        # max_wall_time inherited from [user:root]
+
+[pidclean.mpi]                   # optional MPI PID Cleaner
+select = "mpiexec|mpirun"        # pgrep regex on process name
+timeout = 300                    # seconds before an unowned match is cleaned
+group = students                 # only processes owned by this Linux group
+path =                           # executable whitelist; empty disables cleaner
+    /opt/intel2026/oneapi/mpi/2021.18/bin/mpiexec.hydra
+    /opt/intel/oneapi/mpi/2021.6.0/bin/mpiexec.hydra
 ```
+
+The optional `[pidclean.mpi]` section runs a background MPI PID Cleaner (every
+60 s). It is **disabled by default** and must be opted into at build time —
+`./make.py` asks whether to enable it (default no), or use `--pid-clean`, or
+`make PID_CLEANER=1`; `make PID_CLEANER=0` compiles it out completely. It uses
+`pgrep` for `select`, checks Linux group membership and the `/proc/PID/exe`
+whitelist, then reads LocalTasker job cgroups (enumerating the
+`LOCALTASKER_*` cgroup directories and their `cgroup.procs`) to see whether the
+process (or a descendant) belongs to an active job. Unowned matches are tracked
+for `timeout` seconds and then their entire process tree is terminated (children
+first, `SIGTERM` then `SIGKILL`). The cache uses `/proc/PID/stat` starttime to
+resist PID reuse. An empty `path` disables the thread even when compiled in.
+
+> **TODO:** cgroups v2 + MPI PID Cleaner has not been tested yet. The cgroup
+> membership scan and cleanup path have only been verified against cgroups v1.
 
 Rules, all enforced at startup:
 

@@ -46,6 +46,24 @@ int cgroups_get_rss_kb(const struct Job *p, int64_t *rss_kb);
  * means "nothing to lose" -> 1. Parse failures -> 0 (safe: refuse). */
 int cgroups_cpuset_covers(const char *old_list, const char *new_list);
 
+/* One process member of a LocalTasker job cgroup. A job may have many
+ * processes (all MPI ranks/children); cgroup.procs lists every process in
+ * the cgroup. Used by the MPI PID Cleaner to enumerate managed processes by
+ * scanning cgroups once instead of reading /proc/<pid>/cgroup per pid. */
+struct CgroupMember {
+  int jobid;
+  pid_t job_pid;   /* PID encoded in LOCALTASKER_<jobid>_<pid> */
+  pid_t proc_pid;  /* one process currently in that cgroup */
+};
+
+/* Collect every process listed in LOCALTASKER_<jobid>_<pid>/cgroup.procs
+ * under the CPU hierarchy (v1) or unified hierarchy (v2). Returns 0 on
+ * success (out may be NULL/0 when there are no job cgroups), -1 when the
+ * cgroup tree itself cannot be read or a matching cgroup's cgroup.procs
+ * fails with something other than ENOENT (caller must then skip cleanup to
+ * avoid misclassifying managed processes as orphans). */
+int cgroups_collect_members(struct CgroupMember **out, size_t *out_count);
+
 #ifdef LT_CPU_BIND
 /* Returns 1 when the cpuset was written, 0 when refused by the shrink guard
  * (the caller must then not keep the new allocation booked anywhere else). */

@@ -33,6 +33,10 @@ Usage
     # CPU-binding builds also choose how topology.h groups cores:
     ./make.py --mode release-bind --topology by_numa --ht
 
+    # MPI PID Cleaner is off by default; opt in interactively or explicitly:
+    ./make.py --pid-clean
+    ./make.py --no-pid-clean
+
 Exit status: 0 on success, 1 on an environment/config problem, 2 on bad usage.
 """
 
@@ -525,6 +529,9 @@ def parse_config(path: Path) -> Detected:
     glob: dict[str, str] = {}
     users: dict[str, dict[str, str]] = {}
     misplaced_globals: list[str] = []
+    pidclean_keys: set[str] = set()
+    seen_pidclean = False
+    pidclean_path_block = False
     section: str | None = None
     seen_global = False
     seen_root = False
@@ -537,6 +544,7 @@ def parse_config(path: Path) -> Detected:
             if "]" not in line:
                 raise ConfigProblem(f"line {lineno}: section header missing ']'")
             name = line[1:line.index("]")].strip()
+            pidclean_path_block = False
             if name == "global":
                 section, seen_global = "global", True
             elif name.startswith("user:") and name[5:].strip():
@@ -544,12 +552,18 @@ def parse_config(path: Path) -> Detected:
                 users.setdefault(section[5:], {})
                 if section[5:] == "root":
                     seen_root = True
+            elif name == "pidclean.mpi":
+                section = "pidclean.mpi"
+                seen_pidclean = True
             else:
                 raise ConfigProblem(
                     f"line {lineno}: unknown section '[{name}]' "
-                    "(expected [global] or [user:NAME])")
+                    "(expected [global], [user:NAME] or [pidclean.mpi])")
             continue
         if "=" not in line:
+            if section == "pidclean.mpi" and pidclean_path_block:
+                # Multi-line path whitelist entry.
+                continue
             raise ConfigProblem(f"line {lineno}: expected 'key = value', "
                                 f"got '{line}'")
         key, _, value = line.partition("=")
@@ -560,6 +574,29 @@ def parse_config(path: Path) -> Detected:
         if section is None:
             raise ConfigProblem(f"line {lineno}: key '{key}' appears before any "
                                 "section")
+        if section == "pidclean.mpi":
+            pidclean_path_block = (key == "path")
+            if key not in ("select", "timeout", "group", "path"):
+                raise ConfigProblem(
+                    f"line {lineno}: unknown key '{key}' in [pidclean.mpi]")
+            if key == "select":
+                sval = value
+                if len(sval) >= 2 and sval[0] == sval[-1] and sval[0] in "\"'":
+                    sval = sval[1:-1]
+                if not sval:
+                    raise ConfigProblem(
+                        f"line {lineno}: [pidclean.mpi] select must not be empty")
+            elif key == "timeout":
+                if not value.isdigit() or int(value) <= 0:
+                    raise ConfigProblem(
+                        f"line {lineno}: [pidclean.mpi] timeout must be a "
+                        f"positive integer (got '{value}')")
+            elif key == "group":
+                if not value:
+                    raise ConfigProblem(
+                        f"line {lineno}: [pidclean.mpi] group must not be empty")
+            pidclean_keys.add(key)
+            continue
         if section == "global":
             if key not in GLOBAL_KEYS:
                 raise ConfigProblem(f"line {lineno}: unknown key '{key}' in "
@@ -597,6 +634,12 @@ def parse_config(path: Path) -> Detected:
         raise ConfigProblem("missing required section [global]")
     if not seen_root:
         raise ConfigProblem("missing required section [user:root]")
+    if seen_pidclean:
+        missing_pc = [k for k in ("select", "timeout", "group", "path")
+                      if k not in pidclean_keys]
+        if missing_pc:
+            raise ConfigProblem("missing required key(s) in [pidclean.mpi]: "
+                                + ", ".join(missing_pc))
     missing = [k for k in REQUIRED_GLOBAL_KEYS if k not in glob]
     if missing:
         raise ConfigProblem("missing required key(s) in [global]: "
@@ -829,9 +872,9 @@ def describe_mode(key: str, cpu: Detected, cg: Detected, tc: Detected,
 def read_build_config(path: Path) -> dict[str, str]:
     """Read the values make.py previously recorded in build-config.mk.
 
-    Only the topology choice is needed here, but it has to survive a re-run:
-    silently resetting a hand-picked grouping strategy (or the SMT flag) would
-    change the CPU layout of every subsequent job.
+    The topology choice and PID Cleaner choice are needed here: the topology
+    must survive a re-run, and the PID Cleaner's previous state is the default
+    for the next confirmation (first run defaults to off).
     """
     values: dict[str, str] = {}
     if not path.is_file():
@@ -840,12 +883,18 @@ def read_build_config(path: Path) -> dict[str, str]:
         m = re.match(r"\s*LT_DEFAULT_TOPOLOGY(_HT)?\s*:?=\s*(\S+)", line)
         if m:
             values["ht" if m.group(1) else "strategy"] = m.group(2)
+            continue
+        m = re.match(r"\s*LT_DEFAULT_PID_CLEANER\s*:?=\s*(\S+)", line)
+        if m:
+            values["pid_cleaner"] = m.group(1)
     return values
 
 
 def write_build_config(mode: str, cpu: Detected, cg: Detected, tc: Detected,
                        path: Path, dry_run: bool,
-                       topology: tuple[str, bool] | None = None) -> bool:
+                       topology: tuple[str, bool] | None = None,
+                       pid_cleaner: bool = False) -> bool:
+    pid_cleaner_state = "enabled" if pid_cleaner else "disabled (default)"
     body = f"""\
 # build-config.mk — GENERATED by make.py. Do not edit.
 #
@@ -860,19 +909,22 @@ def write_build_config(mode: str, cpu: Detected, cg: Detected, tc: Detected,
 #     make DEBUG=0          # force a release build
 #     make CGROUP_V2=0      # force cgroups v1
 #     make LT_CPU_BIND=1    # enable CPU binding
+#     make PID_CLEANER=1    # enable MPI PID Cleaner (or 0 to compile it out)
 #
 # Delete this file and a plain `make` still works (release, cgroups v1, no
-# binding). Nothing here is re-detected during a build.
+# binding, no MPI PID Cleaner). Nothing here is re-detected during a build.
 
 # Confirmed with make.py on {time.strftime("%Y-%m-%d %H:%M:%S")}
 # Host: {cpu.logical} logical CPUs ({cpu.physical} cores, {cpu.numa_nodes} NUMA
 #       nodes, SMT {'on' if cpu.smt else 'off'}), cgroups {cg.effective},
 #       cc {tc.cc_version or 'unknown'}
 # Mode: {MODES[mode]['label']}
+# MPI PID Cleaner: {pid_cleaner_state}
 
 LT_DEFAULT_DEBUG      := {MODES[mode]['debug']}
 LT_DEFAULT_CGROUP_V2  := {MODES[mode]['cgroup_v2']}
 LT_DEFAULT_CPU_BIND   := {MODES[mode]['cpu_bind']}
+LT_DEFAULT_PID_CLEANER := {1 if pid_cleaner else 0}
 """
 
     if topology is not None:
@@ -890,6 +942,7 @@ LT_DEFAULT_TOPOLOGY_HT := {1 if include_ht else 0}
 DEBUG      ?= $(LT_DEFAULT_DEBUG)
 CGROUP_V2  ?= $(LT_DEFAULT_CGROUP_V2)
 LT_CPU_BIND ?= $(LT_DEFAULT_CPU_BIND)
+PID_CLEANER ?= $(LT_DEFAULT_PID_CLEANER)
 """
     if dry_run:
         info(f"would write {path.name} (mode: {mode})")
@@ -956,6 +1009,21 @@ def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
             lines.append(f"max_wall_time = {values['max_wall_time']}")
         if "credential" in values:
             lines.append(f"credential = {values['credential']}")
+    lines += [
+        "",
+        '# [pidclean.mpi] (optional) is the MPI PID Cleaner. It scans processes',
+        '# matching select= (pgrep regex) whose owner belongs to group= and whose',
+        '# executable matches path=, verifies via LocalTasker cgroups that they',
+        '# belong to a job, and cleans up unowned process trees after timeout=',
+        '# seconds. An empty path list disables the cleaner at runtime.',
+        '#',
+        '# [pidclean.mpi]',
+        '# select = "mpiexec|mpirun"',
+        '# timeout = 300',
+        '# group = students',
+        '# path =',
+        '#     /opt/intel/oneapi/mpi/2021.6.0/bin/mpiexec.hydra',
+    ]
     lines.append("")
     return "\n".join(lines)
 
@@ -1230,6 +1298,27 @@ def print_report(cpu: Detected, cg: Detected, tc: Detected,
 # ---------------------------------------------------------------------------
 
 
+def confirm_pid_cleaner(prompter: Prompter, default: bool,
+                        cli_choice: bool | None) -> bool:
+    """Ask whether the optional MPI PID Cleaner should be compiled in.
+
+    Default is no (safe: the cleaner terminates unowned MPI launchers), unless
+    a previous build-config.mk recorded it as enabled or --pid-clean was given.
+    """
+    heading("MPI PID Cleaner")
+    info("Optional background scanner that cleans up MPI launchers not owned "
+         "by a LocalTasker job.")
+    if cli_choice is not None:
+        choice = cli_choice
+        print(f"  Enable MPI PID Cleaner? {'yes' if choice else 'no'} "
+              "(from command line)")
+    else:
+        choice = prompter.ask_yes_no(
+            "Enable MPI PID Cleaner? (default: no)", default)
+    info(f"MPI PID Cleaner: {'enabled' if choice else 'disabled'}")
+    return choice
+
+
 def confirm_build_mode(prompter: Prompter, proposal: str, cpu: Detected,
                        cg: Detected, tc: Detected,
                        topo: Detected | None = None) -> str:
@@ -1496,6 +1585,15 @@ def parse_args() -> argparse.Namespace:
                         help="include SMT siblings in each topology group")
     parser.add_argument("--no-ht", dest="topology_ht", action="store_false",
                         help="one PU per physical core (default)")
+    pid_group = parser.add_mutually_exclusive_group()
+    pid_group.add_argument("--pid-clean", dest="pid_cleaner",
+                           action="store_true", default=None,
+                           help="compile in and enable the MPI PID Cleaner "
+                                "(default: off)")
+    pid_group.add_argument("--no-pid-clean", dest="pid_cleaner",
+                           action="store_false",
+                           help="compile out the MPI PID Cleaner")
+    parser.set_defaults(pid_cleaner=None)
     parser.add_argument("--config", type=Path, default=CONFIG_INI,
                         help="config.ini to read/write (default: ./config.ini)")
     parser.add_argument("--build-config", type=Path, default=BUILD_CONFIG,
@@ -1555,9 +1653,11 @@ def main() -> int:
     # Runs before any prompt: a broken generator must be an environment
     # problem reported up front, not a build failure after the user confirmed
     # a binding mode. Cheap (one lstopo run) and skipped on non-/usr/bin python.
-    previous_topology = read_build_config(args.build_config)
+    previous = read_build_config(args.build_config)
+    previous_topology = previous
     want_ht = (args.topology_ht if args.topology_ht is not None
                else previous_topology.get("ht") == "1")
+    previous_pid_cleaner = previous.get("pid_cleaner") == "1"
     topo = probe_topology(include_ht=False)
     topo_ht = probe_topology(include_ht=True) if (want_ht and cpu.smt) else None
 
@@ -1576,6 +1676,8 @@ def main() -> int:
 
     # ---- confirm --------------------------------------------------------
     mode = confirm_build_mode(prompter, proposal, cpu, cg, tc, topo)
+    pid_cleaner = confirm_pid_cleaner(prompter, previous_pid_cleaner,
+                                      args.pid_cleaner)
 
     topology: tuple[str, bool] | None = None
     topology_cpus: int | None = None
@@ -1606,9 +1708,11 @@ def main() -> int:
     # ---- write ----------------------------------------------------------
     heading("Writing")
     wrote_build = write_build_config(mode, cpu, cg, tc, args.build_config,
-                                     args.dry_run, topology)
+                                     args.dry_run, topology,
+                                     pid_cleaner=pid_cleaner)
     if wrote_build:
-        ok(f"{args.build_config.name} updated ({mode})")
+        ok(f"{args.build_config.name} updated ({mode}; "
+           f"PID cleaner {'on' if pid_cleaner else 'off'})")
 
     must_write_config = (
         cfg is None
@@ -1639,7 +1743,9 @@ def main() -> int:
 
     if args.dry_run:
         heading("Summary")
-        info(f"mode {mode}; dry run, so nothing was written or built")
+        info(f"mode {mode}; PID cleaner "
+             f"{'enabled' if pid_cleaner else 'disabled'}; dry run, so nothing "
+             "was written or built")
         return 0
 
     if args.no_make:

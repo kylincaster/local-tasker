@@ -56,6 +56,9 @@
 #ifdef LT_CPU_BIND
 #include "cpu_bind.h"
 #endif
+#ifdef ENABLE_PID_CLEANER
+#include "pidclean.h"
+#endif
 #include "signals.h"
 #include "runtime_limit.h"
 #include "info.h"
@@ -178,6 +181,10 @@ static void sigalrm_handler(int n) {
 static void server_shutdown(void) {
   const char *dumpfilename = getenv("LT_SAVELIST");
   int fd;
+
+#ifdef ENABLE_PID_CLEANER
+  pidclean_stop();
+#endif
 
   if (dumpfilename != NULL) {
     fd = open(dumpfilename, O_WRONLY | O_APPEND | O_CREAT, 0600);
@@ -455,6 +462,11 @@ void server_main(int notify_fd, char *_path) {
 #ifdef LT_CPU_BIND
   cgroups_restore_all_cpu_bind();
 #endif
+#ifdef ENABLE_PID_CLEANER
+  /* Background MPI PID Cleaner: only started when [pidclean.mpi] has a
+   * non-empty path whitelist. */
+  pidclean_start(config_pidclean());
+#endif
   printf("Start main server loops...\n");
   server_loop(ls);
 }
@@ -466,6 +478,10 @@ static void server_loop(int ls) {
   int keep_loop = 1;
 
   while (keep_loop) {
+#ifdef ENABLE_PID_CLEANER
+    /* Publish a fresh active-job snapshot for the background cleaner. */
+    pidclean_refresh_jobs();
+#endif
     /* Deferred SIGTERM (see sigterm_handler): everything that needs malloc or
      * stdio happens here, in normal context. */
     if (got_sigterm)
@@ -629,6 +645,9 @@ static void server_loop(int ls) {
 }
 
 static void end_server(int ls) {
+#ifdef ENABLE_PID_CLEANER
+  pidclean_stop();
+#endif
   close(ls);
   unlink(path);
   destroy_jobs();

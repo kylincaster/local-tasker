@@ -277,7 +277,6 @@ local-tasker -J <JOBID> --wait-time 300
 - 已完成的任务会立即返回；不存在的任务会报错。
 - 状态变化由服务端通过 Unix socket 通知，不需要客户端轮询；可以有多个客户端同时等待同一个任务。
 - 时间参数可以是纯数字（默认按秒，例如 `300`），也可以带单位后缀：`s`、`m`、`h`、`d`、`w`，支持小数和组合写法（如 `0.5m`、`1m30s`）。
-- Debug 模式下同样可用（`make DEBUG=1` 生成 `local-tasker-debug` / `local-taskerhub-debug`）。
 
 ## 6. 操作任务
 

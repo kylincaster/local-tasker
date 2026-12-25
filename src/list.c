@@ -17,7 +17,7 @@
 #include "runtime_limit.h"
 #include "cgroups.h"
 #include "error.h"
-#include "defaults.h"
+#include "config.h"
 
 /* return 0 for running and 1 for sleep and -1 for error */
 int is_sleep(const struct Job* p) {
@@ -102,7 +102,7 @@ char *joblist_headers() {
   line = malloc(320);
   snprintf(line, 320,
            "[%s]\n%-5s %-9s %-6s %-7s %-10s %7s  %-20s  Log [run=%i/%i %.2f%%] %s\n",
-           lt_service_name(),
+           config_global()->service_name,
            "ID", "State", "Proc.", "User", "Label", "Time", "Command",
            busy_slots, max_slots,
            max_slots > 0 ? 100.0 * busy_slots / max_slots : 0.0, extra);

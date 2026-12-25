@@ -59,6 +59,7 @@ stop_server
 rm -rf "$RUNDIR"; mkdir -p "$RUNDIR"
 cat > "$RUNDIR/config.ini" <<'CFG'
 [global]
+LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 32
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000

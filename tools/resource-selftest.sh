@@ -113,6 +113,7 @@ ok "cgroup fs emulator started"
 
 cat > "$CFG" <<EOF
 [global]
+LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 8
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000

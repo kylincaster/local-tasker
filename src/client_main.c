@@ -209,6 +209,7 @@ static struct option longOptions[] = {
      * after option parsing). */
     {"unlock-tag", optional_argument, NULL, 0},
     {"show-credential", no_argument, NULL, 0},
+    {"clear-finished-jobs", no_argument, NULL, 0},
     {NULL, 0, NULL, 0}};
 
 void parse_opts(int argc, char **argv) {
@@ -331,6 +332,9 @@ void parse_opts(int argc, char **argv) {
         command_line.unlock_credential = optarg;
       } else if (strcmp(longOptions[optionIdx].name, "show-credential") == 0) {
         command_line.request = c_SHOW_CREDENTIAL;
+      } else if (strcmp(longOptions[optionIdx].name,
+                        "clear-finished-jobs") == 0) {
+        command_line.request = c_CLEAR_FINISHED_JOBS;
       } else {
         error("Error: invalid option %s", longOptions[optionIdx].name);
       }
@@ -724,13 +728,12 @@ static void print_help(const char *cmd) {
   printf("Environment Variables:\n");
   printf("  LT_SOCKET        : Unix socket path (default: $TMPDIR/socket-lt.root)\n");
   printf("  LT_SERVER_BIN    : Path to the local-taskerhub server binary (auto-launch)\n");
-  printf("  LT_SERVICE_NAME  : Service name (currently: %s)\n", lt_service_name());
   printf("  LT_ENV           : Command to gather job info during enqueue\n");
   printf("  LT_ONFINISH      : Default on-finish command (overridden by --on-finish)\n");
   printf("  LT_SAVELIST      : Crash recovery file for job list\n");
   printf("  TMPDIR           : Temporary Output files directory\n");
   printf("  Server settings are NOT environment variables -- they come from\n");
-  printf("  config.ini (LT_SLOTS, LT_MAX_WALL_TIME, LT_FIRST_JOBID,\n");
+  printf("  config.ini (LT_SERVICE_NAME, LT_SLOTS, LT_MAX_WALL_TIME, LT_FIRST_JOBID,\n");
   printf("  LT_LOGFILE_PATH, LT_SQLITE_PATH, LT_MAXFINISHED, LT_MAXCONN and the\n");
   printf("  [user:NAME] limits). The hub reads it at startup; see ./config.ini.example.\n");
 
@@ -755,6 +758,8 @@ static void print_help(const char *cmd) {
   printf("                              Remove the job's work-tree tag (standalone;\n");
   printf("                              root may omit the credential)\n");
   printf("  --show-credential           Print this user's --unlock-tag credential\n");
+  printf("  --clear-finished-jobs       Clear finished jobs (own jobs for a normal\n");
+  printf("                              user; asks before clearing tagged ones)\n");
   printf("  --suspend [user]            Pause tasks and lock account\n");
   printf("  --resume [user]             Resume tasks and unlock account\n");
   printf("  --lock-lt                   Lock server (%d sec; root no timeout)\n", DEFAULT_USER_LOCK_TIME);
@@ -1160,6 +1165,11 @@ int main(int argc, char **argv) {
     if (!command_line.need_server)
       error("The command %i needs the server", command_line.request);
     c_clear_finished();
+    break;
+  case c_CLEAR_FINISHED_JOBS:
+    if (!command_line.need_server)
+      error("The command %i needs the server", command_line.request);
+    c_clear_finished_jobs();
     break;
   case c_TAIL:
     if (!command_line.need_server)

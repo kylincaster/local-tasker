@@ -10,7 +10,12 @@
 #include "jobs.h"
 #include "worktree.h"
 
-/* v736: appended RESET_SLOTS (root-only hub control: set the service-wide
+/* v737: appended CLEAR_FINISHED_JOBS / ANSWER_CLEAR_FINISHED_JOBS for the
+ *       separate --clear-finished-jobs action (preview counts, then confirmed
+ *       deletion with work-tree tagged jobs handled separately). Protocol
+ *       numbering only; the struct layout itself is unchanged.
+ *
+ * v736: appended RESET_SLOTS (root-only hub control: set the service-wide
  *       slot limit and requeue running jobs if they now exceed it). The struct
  *       layout itself is unchanged.
  *
@@ -28,7 +33,7 @@
  *       (m.u.runjob.env_size); ANSWER_STATE carries m.u.state_info.failed.
  *       A pre-733 client would desync on the trailing RUNJOB bytes, so it must
  *       fail the version check instead. */
-enum { CMD_LEN = 500, PROTOCOL_VERSION = 736 };
+enum { CMD_LEN = 500, PROTOCOL_VERSION = 737 };
 
 enum MsgTypes {
   KILL_SERVER,
@@ -109,6 +114,12 @@ enum MsgTypes {
    * (N >= 0) and requeue running jobs as needed to fit the new limit. Uses
    * m.u.max_slots. Added v736; appended so older numbering stays stable. */
   RESET_SLOTS,
+  /* Separate --clear-finished-jobs action: the client first asks for preview
+   * counts (confirm=0), prompts when the caller is a non-root user and there
+   * are work-tree tagged finished jobs, then asks again with confirm=1 to
+   * delete. ANSWER_CLEAR_FINISHED_JOBS carries the counts. Added v737. */
+  CLEAR_FINISHED_JOBS,
+  ANSWER_CLEAR_FINISHED_JOBS,
 };
 
 enum ListFormat { DEFAULT, JSON, TAB };
@@ -197,6 +208,13 @@ struct Msg {
       int last_errorlevel;
       int env_size;
     } runjob;
+    struct {
+      int confirm;       /* request: 0 = preview counts, 1 = delete */
+      int clear_tagged;  /* request: 1 allows deleting tagged own jobs */
+      int total;         /* response: finished jobs in scope */
+      int tagged;        /* response: tagged jobs in scope */
+      int cleared;       /* response: jobs actually deleted */
+    } clear_finished_jobs;
   } u;
 };
 

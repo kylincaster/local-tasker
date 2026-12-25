@@ -171,6 +171,8 @@ void s_delete_job(int jobid);
 void job_finished(const struct Result *result, int jobid);
 void s_mark_job_running(int jobid);
 void s_clear_finished(struct User *user, const struct WorkTreeAuth *auth);
+void s_clear_finished_jobs(int s, struct User *user, int confirm,
+                           int clear_tagged);
 void s_process_runjob_ok(int jobid, char *oname, int pid);
 void s_send_runjob(int s, int jobid);
 void s_send_newjob_ok(int socket, int jobid);

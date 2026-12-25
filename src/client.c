@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -669,6 +670,59 @@ void c_clear_finished() {
   fill_auth(&m);
 
   send_msg(server_socket, &m);
+}
+
+void c_clear_finished_jobs() {
+  struct Msg m = default_msg();
+  struct Msg reply = default_msg();
+  int res;
+  int clear_tagged = (client_uid == 0) ? 1 : 0;
+
+  /* Phase 1: ask the server for the counts in this caller's scope. */
+  m.type = CLEAR_FINISHED_JOBS;
+  fill_auth(&m);
+  m.u.clear_finished_jobs.confirm = 0;
+  m.u.clear_finished_jobs.clear_tagged = 0;
+  send_msg(server_socket, &m);
+
+  res = recv_msg(server_socket, &reply);
+  if (res != (int)sizeof(reply)
+      || reply.type != ANSWER_CLEAR_FINISHED_JOBS)
+    error("Error in clear_finished_jobs preview");
+
+  /* A normal user is asked before work-tree tagged finished jobs are touched;
+   * root clears everything directly. Untagged jobs are deleted either way. */
+  if (client_uid != 0 && reply.u.clear_finished_jobs.tagged > 0) {
+    char line[64];
+    printf("There are %d work-tree tagged finished job(s) in your finished "
+           "jobs. Clear them? (yes/no) ",
+           reply.u.clear_finished_jobs.tagged);
+    fflush(stdout);
+    if (fgets(line, sizeof(line), stdin) != NULL) {
+      char *p = line;
+      while (*p == ' ' || *p == '\t') p++;
+      for (char *q = p; *q; q++)
+        if (*q == '\n' || *q == '\r') { *q = '\0'; break; }
+      if (strcasecmp(p, "yes") == 0 || strcasecmp(p, "y") == 0)
+        clear_tagged = 1;
+    }
+  }
+
+  /* Phase 2: confirmed deletion. */
+  m = default_msg();
+  m.type = CLEAR_FINISHED_JOBS;
+  fill_auth(&m);
+  m.u.clear_finished_jobs.confirm = 1;
+  m.u.clear_finished_jobs.clear_tagged = clear_tagged;
+  send_msg(server_socket, &m);
+
+  res = recv_msg(server_socket, &reply);
+  if (res != (int)sizeof(reply)
+      || reply.type != ANSWER_CLEAR_FINISHED_JOBS)
+    error("Error in clear_finished_jobs");
+
+  printf("Cleared %d finished job(s).\n",
+         reply.u.clear_finished_jobs.cleared);
 }
 
 static char *get_output_file(pid_t *pid, int for_kill) {

@@ -190,7 +190,6 @@ only:
 |---|---|
 | `LT_SOCKET` | Unix socket path (default `$TMPDIR/socket-lt.root`) |
 | `LT_SERVER_BIN` | path of the `local-taskerhub` binary for auto-launch |
-| `LT_SERVICE_NAME` | name shown in the job-list header |
 | `LT_SAVELIST` | crash-recovery file for the job list |
 | `LT_ONFINISH` | default on-finish command |
 | `LT_ENV` | command to gather job info during enqueue |

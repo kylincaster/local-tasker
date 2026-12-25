@@ -1564,6 +1564,49 @@ void s_read_sqlite() {
     free(jobs_DB);
 }
 
+void s_clear_finished_jobs(int s, struct User *user, int confirm,
+                           int clear_tagged) {
+    struct Msg m = default_msg();
+    int is_root = (user != NULL && user->uid == 0);
+    int total = 0;
+    int tagged = 0;
+    int cleared = 0;
+
+    /* Root clears every finished job without asking. A normal user only ever
+     * clears their own finished jobs; work-tree tagged jobs are counted for
+     * the confirmation prompt and deleted only when clear_tagged was granted. */
+    for (size_t i = 0; i < vec_size(&finished_jobs); i++) {
+        struct Job *p = (struct Job *)vec_get(&finished_jobs, i);
+        if (!is_root && p->user != user)
+            continue;
+        total++;
+        if (work_tree_job_has_tag(p))
+            tagged++;
+    }
+
+    if (confirm) {
+        /* Iterate backwards so removals don't shift unvisited indices. */
+        for (size_t i = vec_size(&finished_jobs); i > 0; i--) {
+            size_t idx = i - 1;
+            struct Job *p = (struct Job *)vec_get(&finished_jobs, idx);
+            if (!is_root && p->user != user)
+                continue;
+            if (work_tree_job_has_tag(p) && !is_root && !clear_tagged)
+                continue;
+            delete_DB(p->jobid, "Finished");
+            vec_remove(&finished_jobs, idx);
+            destroy_job(p);
+            cleared++;
+        }
+    }
+
+    m.type = ANSWER_CLEAR_FINISHED_JOBS;
+    m.u.clear_finished_jobs.total = total;
+    m.u.clear_finished_jobs.tagged = tagged;
+    m.u.clear_finished_jobs.cleared = cleared;
+    send_msg(s, &m);
+}
+
 void s_clear_finished(struct User *user, const struct WorkTreeAuth *auth) {
     size_t n = vec_size(&finished_jobs);
     char err[256];

@@ -19,12 +19,14 @@
 #define MAXCONN_LIMIT 8192
 #define USER_LIMIT_NAME_MAX 256
 #define CONFIG_PATH_MAX 512
+#define CONFIG_SERVICE_NAME_MAX 128
 #define PIDCLEAN_MAX_PATHS 64
 #define PIDCLEAN_SELECT_MAX 256
 #define PIDCLEAN_GROUP_MAX USER_LIMIT_NAME_MAX
 
 /* Effective [global] settings after parsing and validation. */
 struct LtGlobalConfig {
+  char service_name[CONFIG_SERVICE_NAME_MAX]; /* LT_SERVICE_NAME: required */
   int slots;                 /* LT_SLOTS: system-wide concurrent slot cap */
   int64_t max_wall_time;     /* LT_MAX_WALL_TIME: job wall-time cap (s) */
   int first_jobid;           /* LT_FIRST_JOBID */

@@ -207,6 +207,8 @@ static const struct global_key GLOBAL_KEYS[] = {
     {"LT_MAXCONN", 1},
     /* Optional: absent means DEFAULT_RSS_INTERVAL (5 s), 0 disables sampling. */
     {"LT_RSS_INTERVAL", 0},
+    /* Required, non-empty service name shown in the job-list header. */
+    {"LT_SERVICE_NAME", 1},
     {NULL, 0}};
 
 static int is_global_key(const char *k) {
@@ -217,7 +219,7 @@ static int is_global_key(const char *k) {
 
 /* ---- parsing ---------------------------------------------------------- */
 
-static int seen_global[8];
+static int seen_global[9];
 static int seen_user_root;
 static int seen_pidclean_section;
 static int seen_pc_select;
@@ -332,6 +334,16 @@ static void set_global(const char *key, const char *val, int lineno,
                        const char *path) {
   long long v;
 
+  if (strcmp(key, "LT_SERVICE_NAME") == 0) {
+    if (*val == '\0')
+      config_fatal("%s:%d: LT_SERVICE_NAME must not be empty", path, lineno);
+    if (strlen(val) >= sizeof(g.service_name))
+      config_fatal("%s:%d: LT_SERVICE_NAME is too long (max %zu bytes)",
+                   path, lineno, sizeof(g.service_name) - 1);
+    snprintf(g.service_name, sizeof(g.service_name), "%s", val);
+    seen_global[8] = 1;
+    return;
+  }
   if (strcmp(key, "LT_LOGFILE_PATH") == 0) {
     if (*val == '\0')
       config_fatal("%s:%d: LT_LOGFILE_PATH must not be empty", path, lineno);
@@ -714,7 +726,7 @@ int config_reload_users(char *errbuf, size_t errsz) {
   struct UserLimit *saved_limits = user_limits;
   int saved_count = user_limit_count;
   int saved_cap = user_limit_cap;
-  int saved_seen[8];
+  int saved_seen[9];
   int saved_seen_root = seen_user_root;
   int saved_seen_pidclean_section = seen_pidclean_section;
   int saved_seen_pc_select = seen_pc_select;
@@ -813,6 +825,7 @@ const char *config_resolve_path(const char *value) {
 
 void config_dump(FILE *out) {
   fprintf(out, "  Config      : %s\n", config_path_used);
+  fprintf(out, "  LT_SERVICE_NAME = %s\n", g.service_name);
   fprintf(out, "  LT_SLOTS       = %d\n", g.slots);
   fprintf(out, "  LT_MAX_WALL_TIME = %lld\n", (long long)g.max_wall_time);
   fprintf(out, "  LT_FIRST_JOBID = %d\n", g.first_jobid);

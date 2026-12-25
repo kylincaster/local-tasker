@@ -151,6 +151,7 @@ make clean                      # 清理对象文件和所有二进制
 
 ```ini
 [global]
+LT_SERVICE_NAME = intel_laptop   # 必填且非空；显示在任务列表头部
 LT_SLOTS = 16                    # 系统级并发槽位数
 LT_MAX_WALL_TIME = 604800        # 单任务墙上时间上限（秒）
 LT_FIRST_JOBID = 1000
@@ -197,13 +198,12 @@ path =                           # 可执行文件白名单；为空则完全不
 |---|---|---|
 | `LT_SOCKET` | `$TMPDIR/socket-lt.root` | Unix 套接字路径 |
 | `LT_SERVER_BIN` | *（未设置）* | 按需拉起 `local-taskerhub` 时使用的路径 |
-| `LT_SERVICE_NAME` | `intel_laptop` | 任务列表头部显示的名字 |
 | `LT_SAVELIST` | *（未设置）* | 崩溃时转储任务列表的文件 |
 | `LT_ONFINISH` | *（未设置）* | 默认的 on-finish 回调命令 |
 | `LT_ENV` | *（未设置）* | 入队时收集任务信息的命令 |
 | `TMPDIR` | `/tmp` | 输出文件的兜底目录 |
 
-从更早的“Task Spooler PLUS 2.x”迁移的用户，可以参考 `docs/origin-and-usage.zh.md`：里面有环境变量对照表、数据库和 socket 路径变更、cgroup 前缀，以及协议配对说明（客户端和服务端必须成对替换，协议版本为 735）。
+从更早的“Task Spooler PLUS 2.x”迁移的用户，可以参考 `docs/origin-and-usage.zh.md`：里面有环境变量对照表、数据库和 socket 路径变更、cgroup 前缀，以及协议配对说明（客户端和服务端必须成对替换，协议版本为 737）。
 
 ## 工作原理
 
@@ -252,7 +252,6 @@ usage: ./local-tasker [action] [-nfd] [-L <lab>] [-D <id>] [cmd...]
 环境变量：
   LT_SOCKET        Unix socket 路径（默认 $TMPDIR/socket-lt.root）
   LT_SERVER_BIN    按需拉起 local-taskerhub 时使用的路径
-  LT_SERVICE_NAME  服务名（当前为 intel_laptop）
   LT_ENV           入队时收集任务信息的命令
   LT_ONFINISH      默认的 on-finish 回调命令（会被 --on-finish 覆盖）
   LT_SAVELIST      任务列表的崩溃恢复文件
@@ -283,6 +282,8 @@ usage: ./local-tasker [action] [-nfd] [-L <lab>] [-D <id>] [cmd...]
   --jobid, -J [id]           指定任务 ID
   --wait-time [time]         等待提交的任务或 -J 指定任务最多这么久，
                              然后输出其 -i 详情（等待任务推荐使用）
+  --clear-finished-jobs      清理已完成任务（普通用户清理自己名下的任务，
+                             带 tag 的会先询问；root 直接全部清理）
   --daemon / --start-service / --only-daemon   服务端管理（root）
 
 动作：

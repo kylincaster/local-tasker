@@ -165,7 +165,6 @@ slots = 8                  # max_wall_time 继承 [user:root]
 |---|---|
 | `LT_SOCKET` | Unix socket 路径（默认 `$TMPDIR/socket-lt.root`） |
 | `LT_SERVER_BIN` | 自动拉起 hub 时用的 `local-taskerhub` 路径 |
-| `LT_SERVICE_NAME` | 任务列表头部显示的服务名 |
 | `LT_SAVELIST` | 任务列表的崩溃恢复文件 |
 | `LT_ONFINISH` | 默认的 on-finish 命令 |
 | `LT_ENV` | 入队时收集任务信息用的命令 |

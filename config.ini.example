@@ -14,6 +14,9 @@
 # directory holding this file, not the server's working directory.
 
 [global]
+# Required, non-empty service name shown in the job-list header.
+LT_SERVICE_NAME = intel_laptop
+
 # Maximum number of job slots available system-wide.
 LT_SLOTS = 16
 

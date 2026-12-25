@@ -92,6 +92,9 @@ echo "$OUT" | grep -q 'would write config.ini' && ok "missing config.ini propose
 # echo of a file that happens to match. LT_MAXCONN is bounded by FD_SETSIZE in
 # the server's select() loop (src/server.c get_max_descriptors), so a proposal
 # near 1024 is a warning sign, not a cosmetic number.
+echo "$OUT" | grep -q 'LT_SERVICE_NAME \[intel_laptop\]' \
+  && ok "LT_SERVICE_NAME proposed as intel_laptop" \
+  || no "LT_SERVICE_NAME proposal changed" "$(echo "$OUT" | grep SERVICE_NAME)"
 echo "$OUT" | grep -q 'LT_MAXFINISHED \[1000\]' \
   && ok "LT_MAXFINISHED proposed as 1000" \
   || no "LT_MAXFINISHED proposal changed" "$(echo "$OUT" | grep MAXFINISHED)"
@@ -133,6 +136,7 @@ B2=$(md5sum config.ini | cut -d' ' -f1)
 cat > config.ini <<'INI'
 # my own header note
 [global]
+LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 24   # tuned by hand
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
@@ -152,7 +156,8 @@ import importlib.util, sys
 spec = importlib.util.spec_from_file_location("mk", "make.py")
 mk = importlib.util.module_from_spec(spec); spec.loader.exec_module(mk)
 text = open("config.ini").read()
-glob = {"LT_SLOTS":"8","LT_MAX_WALL_TIME":"604800","LT_FIRST_JOBID":"1000",
+glob = {"LT_SERVICE_NAME":"intel_laptop","LT_SLOTS":"8",
+        "LT_MAX_WALL_TIME":"604800","LT_FIRST_JOBID":"1000",
         "LT_LOGFILE_PATH":"./lt_log.txt","LT_SQLITE_PATH":"./local-tasker.db",
         "LT_MAXFINISHED":"1000","LT_MAXCONN":"1000"}
 users = {"root":{"slots":"6","max_wall_time":"604800"},"newuser":{"slots":"2"}}
@@ -176,6 +181,7 @@ grep -q '^slots = 6' /tmp/patched.ini \
 # back into [global], not left to make config.c reject the file.
 cat > misplaced.ini <<'INI'
 [global]
+LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 8
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
@@ -194,6 +200,7 @@ spec = importlib.util.spec_from_file_location("mk", "make.py")
 mk = importlib.util.module_from_spec(spec); spec.loader.exec_module(mk)
 text = open("misplaced.ini").read()
 glob = dict.fromkeys(mk.GLOBAL_KEYS, "1")
+glob["LT_SERVICE_NAME"] = "intel_laptop"
 glob["LT_SLOTS"] = "8"
 glob["LT_MAX_WALL_TIME"] = "604800"
 glob["LT_LOGFILE_PATH"] = "./lt_log.txt"

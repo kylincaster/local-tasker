@@ -16,6 +16,7 @@ void c_list_jobs_all(void);
 void c_shutdown_server(void);
 void c_wait_server_lines(void);
 void c_clear_finished(void);
+void c_clear_finished_jobs(void);
 int c_wait_server_commands(void);
 void c_send_runjob_ok(const char *ofname, pid_t pid);
 int c_tail(void);

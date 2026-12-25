@@ -62,7 +62,8 @@ enum Request {
   c_FIND_PID,
   c_SHOW_CREDENTIAL,
   c_UNLOCK_TAG,
-  c_WAIT_TIME
+  c_WAIT_TIME,
+  c_CLEAR_FINISHED_JOBS
 };
 
 /* Actions local-taskerhub can perform against an already running server

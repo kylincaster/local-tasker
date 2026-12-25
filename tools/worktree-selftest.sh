@@ -14,6 +14,8 @@
 #   * SQLite stores each job's work-tree tag
 #   * untagged historical jobs remain operable without any tag
 #   * bulk operations (-T, -C) cannot bypass the boundary
+#   * --clear-finished-jobs prompts for own tagged jobs; "no" still clears
+#     untagged jobs, "yes" clears own tagged jobs too, and root never prompts
 #   * tagged jobs survive a server restart (SQLite column)
 #   * root privilege when the script itself runs as root
 
@@ -51,6 +53,7 @@ write_config() {
   mkdir -p "$RUNDIR"
   cat > "$RUNDIR/config.ini" <<CFG
 [global]
+LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 16
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
@@ -283,6 +286,39 @@ $C -M json -J "$A" 2>/dev/null | grep -q "\"jobid\":${A}[,}]" \
   && bad "-C with matching tag did not clear alpha" \
   || ok "-C with matching tag cleared the tagged finished job"
 
+# ---------------------------------------------------------------- clear-finished-jobs
+hdr "--clear-finished-jobs (separate action)"
+X=$(submit bash -c 'true')
+Y=$(submit --work-tree alpha bash -c 'true')
+wait_finished "$X" 20 && wait_finished "$Y" 20 \
+  && ok "clear-finished setup jobs $X/$Y finished" || bad "setup jobs did not finish"
+out=$(printf 'no\n' | $C --clear-finished-jobs 2>&1)
+has "$out" "work-tree tagged" && has "$out" "yes/no" \
+  && ok "tagged jobs trigger a yes/no prompt" \
+  || bad "--clear-finished-jobs did not prompt: $out"
+has "$out" "Cleared 1 finished job(s)." \
+  && ok "answering no still clears untagged jobs" \
+  || bad "no-answer deleted count wrong: $out"
+$C -M json -J "$X" 2>/dev/null | grep -q "\"jobid\":${X}[,}]" \
+  && bad "untagged job survived no answer" \
+  || ok "untagged job $X removed on no"
+$C -M json -J "$Y" 2>/dev/null | grep -q "\"jobid\":${Y}[,}]" \
+  && ok "tagged job $Y kept on no" || bad "tagged job removed on no"
+
+Z=$(submit bash -c 'true')
+wait_finished "$Z" 20 && ok "second untagged job $Z finished" \
+  || bad "second setup job did not finish"
+out=$(printf 'yes\n' | $C --clear-finished-jobs 2>&1)
+has "$out" "Cleared 2 finished job(s)." \
+  && ok "answering yes clears own tagged and untagged jobs" \
+  || bad "yes-answer deleted count wrong: $out"
+if $C -M json -J "$Y" 2>/dev/null | grep -q "\"jobid\":${Y}[,}]" \
+   || $C -M json -J "$Z" 2>/dev/null | grep -q "\"jobid\":${Z}[,}]"; then
+  bad "jobs survived yes answer"
+else
+  ok "own tagged and untagged finished jobs removed on yes"
+fi
+
 # ---------------------------------------------------------------- persistence
 hdr "persistence across restart"
 P=$(submit --work-tree alpha bash -c 'true')
@@ -333,6 +369,21 @@ hdr "root privilege"
 if [ "$(id -u)" -eq 0 ]; then
   R=$(submit --work-tree delta sleep 60)
   wait_state "$R" running && ok "root test job $R running" || bad "root test job missing"
+  G1=$(submit bash -c 'true')
+  G2=$(submit --work-tree beta bash -c 'true')
+  wait_finished "$G1" 20 && wait_finished "$G2" 20 \
+    && ok "root clear-finished setup jobs finished" || bad "root setup jobs did not finish"
+  out=$($C --clear-finished-jobs </dev/null 2>&1)
+  ! has "$out" "yes/no" && has "$out" "Cleared" \
+    && ok "root --clear-finished-jobs deletes without prompting" \
+    || bad "root clear-finished behaved unexpectedly: $out"
+  if $C -M json -J "$G1" 2>/dev/null | grep -q "\"jobid\":${G1}[,}]" \
+     || $C -M json -J "$G2" 2>/dev/null | grep -q "\"jobid\":${G2}[,}]"; then
+    bad "root clear-finished left jobs behind"
+  else
+    ok "root removed tagged and untagged finished jobs"
+  fi
+
   out=$($C --unlock-tag "$R" 2>&1)
   has "$out" "Removed work-tree tag" && ok "root --unlock-tag needs no credential" \
     || bad "root unlock failed: $out"

@@ -119,6 +119,7 @@ MODE_ORDER = ["release", "release-bind", "release-v2", "release-v2-bind", "debug
 # Required keys must be present; optional ones may be omitted (config.c falls
 # back to the documented default). Both are accepted while parsing.
 REQUIRED_GLOBAL_KEYS = [
+    "LT_SERVICE_NAME",
     "LT_SLOTS",
     "LT_MAX_WALL_TIME",
     "LT_FIRST_JOBID",
@@ -391,6 +392,7 @@ def detect_toolchain() -> Detected:
         '#include <sqlite3.h>\nint main(void){sqlite3_open(":memory:",0);return 0;}\n',
         ["-lsqlite3"],
     )
+    sqlite_cli = shutil.which("sqlite3")
     pthread_ok, pthread_msg = compile_probe(
         '#include <pthread.h>\nstatic void *f(void *a){(void)a;return 0;}\n'
         'int main(void){pthread_t t;(void)f;return pthread_create(&t,0,f,0);}\n',
@@ -414,6 +416,7 @@ def detect_toolchain() -> Detected:
         gnu11_ok=gnu11_ok,
         gnu11_msg=gnu11_msg,
         sqlite_header=sqlite_h,
+        sqlite_cli=sqlite_cli,
         sqlite_ok=sqlite_ok,
         sqlite_msg=sqlite_msg,
         pthread_ok=pthread_ok,
@@ -422,6 +425,44 @@ def detect_toolchain() -> Detected:
         hwloc_calc=hwloc_calc,
         hwloc_ok=bool(lstopo),
     )
+
+
+def sqlite_install_hints() -> list[str]:
+    """Likely SQLite development-package install commands for this Linux host.
+
+    /etc/os-release is only a hint to put the matching command first; the
+    alternatives stay visible because package names and tools differ across
+    distributions (apt/dnf/pacman/zypper/apk/...).
+    """
+    entries = [
+        (("debian", "ubuntu", "linuxmint", "pop", "raspbian", "kali"),
+         "Debian/Ubuntu:  sudo apt-get install -y libsqlite3-dev sqlite3"),
+        (("rhel", "fedora", "centos", "rocky", "almalinux", "ol", "amzn"),
+         "Fedora/RHEL:    sudo dnf install -y sqlite-devel sqlite "
+         "(older: sudo yum install -y sqlite-devel sqlite)"),
+        (("arch", "manjaro", "endeavouros", "garuda"),
+         "Arch/Manjaro:   sudo pacman -S --needed sqlite"),
+        (("suse", "opensuse", "sles", "sled"),
+         "openSUSE/SLES:  sudo zypper install -y sqlite3-devel sqlite3"),
+        (("alpine",), "Alpine:         sudo apk add sqlite-dev sqlite"),
+        (("gentoo", "funtoo"), "Gentoo:         sudo emerge dev-db/sqlite"),
+        (("void",), "Void:           sudo xbps-install -S sqlite-devel sqlite"),
+    ]
+    ids: set[str] = set()
+    try:
+        for line in Path("/etc/os-release").read_text().splitlines():
+            if "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            if key.strip() not in ("ID", "ID_LIKE"):
+                continue
+            for token in value.strip().strip('"\'').split():
+                ids.add(token.lower())
+    except OSError:
+        pass
+    matched = [text for keys, text in entries if ids.intersection(keys)]
+    others = [text for keys, text in entries if not ids.intersection(keys)]
+    return matched + others
 
 
 def _read_version(cmd: list[str], index: int) -> str:
@@ -656,6 +697,9 @@ def parse_config(path: Path) -> Detected:
             raise ConfigProblem(
                 "[global] LT_RSS_INTERVAL must be a non-negative integer "
                 f"(got '{value}')")
+    service_name = glob.get("LT_SERVICE_NAME", "")
+    if not service_name:
+        raise ConfigProblem("[global] LT_SERVICE_NAME must not be empty")
     if not users.get("root", {}).get("slots"):
         raise ConfigProblem("[user:root] must define 'slots'")
 
@@ -770,6 +814,7 @@ def propose_global_config(cpu: Detected, mode: str,
                           topology_cpus: int | None = None) -> dict[str, str]:
     cpu_bind = MODES[mode]["cpu_bind"]
     return {
+        "LT_SERVICE_NAME": "intel_laptop",
         "LT_SLOTS": str(propose_slots(cpu, cpu_bind, topology_cpus)),
         "LT_MAX_WALL_TIME": "604800",
         "LT_FIRST_JOBID": "1000",
@@ -955,6 +1000,8 @@ def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
                       cpu: Detected) -> str:
     def comment(key: str) -> str:
         return {
+            "LT_SERVICE_NAME": "Service name shown in the job-list header "
+                               "(required, must not be empty).",
             "LT_SLOTS": f"Maximum concurrent job slots system-wide "
                         f"({cpu.logical} logical CPUs detected).",
             "LT_MAX_WALL_TIME": "Per-job wall-time cap in seconds (604800 = 7 days).",
@@ -1244,7 +1291,8 @@ def print_report(cpu: Detected, cg: Detected, tc: Detected,
     print(f"  make           {tc.make_version or 'not found'}")
     print(f"  python3        {tc.python_version}")
     print(f"  sqlite3        headers {'yes' if tc.sqlite_header else 'no'}, "
-          f"link {'yes' if tc.sqlite_ok else 'no'}"
+          f"link {'yes' if tc.sqlite_ok else 'no'}, "
+          f"cli {'yes' if tc.sqlite_cli else 'no'}"
           + ("" if tc.sqlite_ok else f"  {style(tc.sqlite_msg, RED)}"))
     print(f"  hwloc          lstopo {'yes' if tc.lstopo else 'no'}, "
           f"hwloc-calc {'yes' if tc.hwloc_calc else 'no'}")
@@ -1440,7 +1488,7 @@ def confirm_global_config(prompter: Prompter, proposal: dict[str, str],
     for key in GLOBAL_KEYS:
         current = existing.get(key) if existing else None
         default = current if current else proposal[key]
-        if key in ("LT_LOGFILE_PATH", "LT_SQLITE_PATH"):
+        if key in ("LT_LOGFILE_PATH", "LT_SQLITE_PATH", "LT_SERVICE_NAME"):
             result[key] = prompter.ask(
                 f"{key}" + ("  (existing value kept unless you type another)"
                             if current else ""), default)
@@ -1633,10 +1681,19 @@ def main() -> int:
         info("install gcc/clang and re-run ./make.py")
         return 1
     if not tc.sqlite_ok:
-        bad("SQLite development files are missing or unlinkable")
+        bad("SQLite development files are missing or unlinkable "
+            f"(headers: {'found' if tc.sqlite_header else 'missing'}, "
+            f"sqlite3 cli: {'found' if tc.sqlite_cli else 'missing'})")
         info(f"detail: {tc.sqlite_msg}")
-        info("install libsqlite3-dev (Debian/Ubuntu) or sqlite-devel (RHEL)")
+        info("install the SQLite development package, likely command(s):")
+        for hint in sqlite_install_hints():
+            info(f"  {hint}")
         return 1
+    if not tc.sqlite_cli:
+        warn("sqlite3 command-line tool not found (optional for the build)")
+        info("likely install command(s) for this Linux host:")
+        for hint in sqlite_install_hints():
+            info(f"  {hint}")
 
     # ---- existing configuration ----------------------------------------
     cfg = None

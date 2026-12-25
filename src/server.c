@@ -1065,6 +1065,14 @@ static enum Break client_read(int index) {
   case CLEAR_FINISHED:
     s_clear_finished(user, &auth);
     break;
+  case CLEAR_FINISHED_JOBS:
+    s_clear_finished_jobs(s, user, m.u.clear_finished_jobs.confirm,
+                          m.u.clear_finished_jobs.clear_tagged);
+    if (m.u.clear_finished_jobs.confirm) {
+      close(s);
+      remove_connection(index);
+    }
+    break;
   case ASK_OUTPUT:
     s_send_output(s, m.jobid, user, &auth, m.auth.for_kill);
     break;

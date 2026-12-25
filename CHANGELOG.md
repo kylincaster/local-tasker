@@ -4,6 +4,21 @@ All notable changes to LocalTasker.
 
 ## [Unreleased]
 
+### Added — `--clear-finished-jobs`, config.ini service name, SQLite setup hints
+
+- New separate `--clear-finished-jobs` action (distinct from the historical
+  `-C`). For a normal user it clears only their own finished jobs; if any of
+  those carry a work-tree tag it prompts yes/no, and answering no still clears
+  the untagged ones. Root clears all finished jobs without prompting. The
+  result reports how many finished jobs were deleted.
+- `LT_SERVICE_NAME` is now a required, non-empty `[global]` key in `config.ini`
+  (instead of an environment variable); `make.py` proposes and writes it.
+- `make.py` probes SQLite and, when the development package is missing, prints
+  likely install commands for Debian/Ubuntu, Fedora/RHEL, Arch, openSUSE,
+  Alpine, Gentoo and Void.
+- Protocol version is now **737** (appended `CLEAR_FINISHED_JOBS` /
+  `ANSWER_CLEAR_FINISHED_JOBS`; client and server must be rebuilt together).
+
 ### Added — `--wait-time`: bounded wait with live state notifications
 
 - New `--wait-time <dur>` option. It works in two forms:

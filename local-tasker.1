@@ -22,7 +22,13 @@ List jobs for all users.
 Kill the local-tasker server (root only).
 .TP
 \fB\-C\fR
-Clear finished jobs for the current user.
+Clear finished jobs for the current user (historical action).
+.TP
+\fB\-\-clear\-finished\-jobs\fR
+Clear finished jobs. A normal user clears only their own jobs and is asked
+(yes/no) before work-tree tagged finished jobs are cleared; answering no still
+clears the untagged ones. Root clears all finished jobs without prompting.
+Prints how many finished jobs were removed.
 .TP
 \fB\-h\fR
 Display help.
@@ -274,11 +280,6 @@ Path to the Unix socket (default: $TMPDIR/socket\-lt.root).
 Path to the \fBlocal-taskerhub\fR binary the client launches on demand. When
 unset, the client looks next to its own executable and then in \fBPATH\fR.
 .TP
-\fBLT_SERVICE_NAME\fR
-Service name shown in the job list header and in the client help text
-(default: intel_laptop). The header is rendered by the server, so export the
-variable in the server environment to change it there.
-.TP
 \fBLT_SAVELIST\fR
 File path for the crash-recovery job list dump.
 .TP
@@ -298,6 +299,7 @@ Environment variables are not consulted for these settings.
 .RS 4
 .nf
 [global]
+LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 16
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
@@ -339,7 +341,8 @@ whether to enable it (default no), or build with \fBPID_CLEANER=1\fR;
 cgroups v2 + MPI PID Cleaner has not been tested yet (verified on cgroups v1).
 .PP
 \fB[global]\fR and \fB[user:root]\fR are required, and every required global
-key must be present. \fBLT_RSS_INTERVAL\fR is optional: it sets the RSS
+key must be present (\fBLT_SERVICE_NAME\fR is required, non-empty, and shown
+in the job-list header). \fBLT_RSS_INTERVAL\fR is optional: it sets the RSS
 sampling interval in seconds (default 5, 0 disables sampling). \fB[user:root]\fR holds the root user's limits and doubles as the
 template for users without their own section. A user value above the matching
 global cap is clamped to it. A key omitted from \fB[user:NAME]\fR is inherited

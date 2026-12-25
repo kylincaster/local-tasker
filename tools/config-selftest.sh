@@ -13,6 +13,7 @@ hdr(){ printf '\n\033[1m%s\033[0m\n' "$1"; }
 rm -rf "$W"; mkdir -p "$W"; cd "$W" || exit 1
 
 BASE='[global]
+LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 16
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
@@ -67,6 +68,7 @@ max_wall_time = 1200
 
 hdr "global cap clamping"
 expect_ok "user slots above LT_SLOTS is clamped" "[global]
+LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 4
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
@@ -83,6 +85,7 @@ max_wall_time = 100
 " "clamped" "dave" "4 / 100"
 
 expect_ok "user max_wall_time above global is clamped" "[global]
+LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 16
 LT_MAX_WALL_TIME = 3600
 LT_FIRST_JOBID = 1000
@@ -107,6 +110,10 @@ slots = 10
 expect_fail "missing [user:root] is fatal" "$(printf '%s' "$BASE" | sed '/\[user:root\]/,$d')" "missing required section"
 
 expect_fail "missing LT_SLOTS is fatal" "$(printf '%s' "$BASE" | grep -v '^LT_SLOTS')" "missing required key 'LT_SLOTS'"
+
+expect_fail "missing LT_SERVICE_NAME is fatal" "$(printf '%s' "$BASE" | grep -v '^LT_SERVICE_NAME')" "missing required key 'LT_SERVICE_NAME'"
+
+expect_fail "empty LT_SERVICE_NAME is fatal" "$(printf '%s' "$BASE" | sed 's/^LT_SERVICE_NAME = .*/LT_SERVICE_NAME =/')" "LT_SERVICE_NAME must not be empty"
 
 expect_fail "missing LT_SQLITE_PATH is fatal" "$(printf '%s' "$BASE" | grep -v '^LT_SQLITE_PATH')" "missing required key 'LT_SQLITE_PATH'"
 
@@ -159,6 +166,7 @@ grep -q 'cannot read config file' out3.txt && ok "unreadable config path is fata
 
 hdr "inline comments"
 expect_ok "trailing # comment after whitespace is a comment" "[global]
+LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 16   # how many jobs at once
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
@@ -172,6 +180,7 @@ slots = 10   # root quota
 " "LT_SLOTS" "16" "root"
 
 expect_ok "trailing ; comment is a comment" "[global]
+LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 4
 LT_MAX_WALL_TIME = 604800  ; seven days
 LT_FIRST_JOBID = 1000
@@ -185,6 +194,7 @@ slots = 4
 " "LT_SLOTS" "4"
 
 expect_fail "a '#' without whitespace is part of the value" "[global]
+LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 16#x
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
@@ -202,6 +212,7 @@ expect_ok "comments and blank lines ignored" "# leading comment
 ; semicolon comment
 
 [global]
+LT_SERVICE_NAME = intel_laptop
 # inline sections
 LT_SLOTS = 16
 LT_MAX_WALL_TIME = 604800
@@ -217,6 +228,7 @@ max_wall_time = 604800
 " "Start main server loops"
 
 expect_ok "keys and values tolerate spaces" "[global]
+LT_SERVICE_NAME = intel_laptop
   LT_SLOTS   =   16
 LT_MAX_WALL_TIME = 604800
 LT_FIRST_JOBID = 1000
@@ -285,6 +297,7 @@ int main(int argc, char **argv) {
   assert(mkdir(argv[1], 0755) == 0 || access(argv[1], F_OK) == 0);
   snprintf(path, sizeof(path), "%s/config.ini", argv[1]);
   const char *glob = "[global]\n"
+    "LT_SERVICE_NAME = intel_laptop\n"
     "LT_SLOTS = 16\n"
     "LT_MAX_WALL_TIME = 604800\n"
     "LT_FIRST_JOBID = 1000\n"

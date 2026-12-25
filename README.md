@@ -162,6 +162,7 @@ All **server** settings live in `config.ini`, read at startup from the directory
 
 ```ini
 [global]
+LT_SERVICE_NAME = intel_laptop   # required, non-empty; shown in list header
 LT_SLOTS = 16                    # system-wide concurrent slots
 LT_MAX_WALL_TIME = 604800        # per-job wall-time cap, seconds
 LT_FIRST_JOBID = 1000
@@ -219,13 +220,12 @@ Client-side environment variables still exist:
 |---|---|---|
 | `LT_SOCKET` | `$TMPDIR/socket-lt.root` | Unix socket path |
 | `LT_SERVER_BIN` | *(unset)* | Path to `local-taskerhub` for on-demand launch |
-| `LT_SERVICE_NAME` | `intel_laptop` | Name shown in the job-list header |
 | `LT_SAVELIST` | *(unset)* | Crash-recovery dump of the job list |
 | `LT_ONFINISH` | *(unset)* | Default on-finish command |
 | `LT_ENV` | *(unset)* | Command that gathers job info at enqueue |
 | `TMPDIR` | `/tmp` | Fallback directory for output files |
 
-For users migrating from older "Task Spooler PLUS 2.x" builds, `docs/origin-and-usage.md` documents the environment-variable map, database and socket changes, cgroup prefixes and the protocol pairing (client and server must be replaced together; protocol version 735).
+For users migrating from older "Task Spooler PLUS 2.x" builds, `docs/origin-and-usage.md` documents the environment-variable map, database and socket changes, cgroup prefixes and the protocol pairing (client and server must be replaced together; protocol version 737).
 
 ## How it works
 
@@ -274,7 +274,6 @@ usage: ./local-tasker [action] [-nfd] [-L <lab>] [-D <id>] [cmd...]
 Environment variables:
   LT_SOCKET        Unix socket path (default: $TMPDIR/socket-lt.root)
   LT_SERVER_BIN    Path to the local-taskerhub server binary (auto-launch)
-  LT_SERVICE_NAME  Service name (currently: intel_laptop)
   LT_ENV           Command to gather job info during enqueue
   LT_ONFINISH      Default on-finish command (overridden by --on-finish)
   LT_SAVELIST      Crash recovery file for job list
@@ -305,6 +304,8 @@ Long option actions:
   --jobid, -J [id]           Specify job ID
   --wait-time [time]         Wait up to this long for a submitted/-J job,
                              then show its -i details (recommended for waiting)
+  --clear-finished-jobs      Clear finished jobs (asks a normal user before
+                             clearing own work-tree tagged jobs; root clears all)
   --daemon / --start-service / --only-daemon   Server management (root)
 
 Actions:

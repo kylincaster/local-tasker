@@ -17,12 +17,16 @@
         LT_SLOTS = 16
         ...
 
-        [user:root]          <- required; also the template for unlisted users
+        [user:root]          <- required; defines root's limits
         slots = 10
         max_wall_time = 604800
 
+        [user:alice]         <- only listed users may connect
+        slots = 8
+
     Rules enforced here:
       - [global] and [user:root] are mandatory; every global key must exist
+      - only users listed via [user:NAME] (and root) are admitted
       - a user value never exceeds the corresponding global cap (it is clamped,
         and the clamp is reported)
       - a user key omitted from [user:X] is inherited from [user:root]
@@ -415,7 +419,7 @@ static void set_user_limit(const char *user, const char *key,
   }
 
   /* The credential is a string, not an integer, and is deliberately not
-   * inherited from [user:root]: every Linux user gets an independent one. */
+   * inherited from [user:root]: every configured user gets an independent one. */
   if (strcmp(key, "credential") == 0) {
     if (!work_tree_credential_valid(val))
       config_fatal("%s:%d: [user:%s] credential must be 1..%d bytes without "
@@ -845,7 +849,7 @@ void config_dump(FILE *out) {
     fprintf(out, "  PID cleaner: disabled (no path configured)\n");
   }
   fprintf(out, "  Users (slots / max_wall_time):\n");
-  fprintf(out, "    %-12s %5d / %lld   (root: also the default for unlisted users)\n",
+  fprintf(out, "    %-12s %5d / %lld\n",
           "root", root_limit.slots, (long long)root_limit.max_wall_time);
   for (int i = 0; i < user_limit_count; i++) {
     if (strcmp(user_limits[i].name, "root") == 0) continue;

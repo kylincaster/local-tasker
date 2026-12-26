@@ -139,18 +139,20 @@ LT_MAXFINISHED = 1000      # 已完成列表保留多少条
 LT_MAXCONN = 1000          # 最大并发客户端连接数
 LT_RSS_INTERVAL = 5        # RSS 采样间隔，秒（0 关闭；可选）
 
-[user:root]                # 必需；同时也是未列出的用户的模板
+[user:root]                # 必需；root 自己的限额
 slots = 10
 max_wall_time = 604800
 
-[user:alice]
+[user:alice]               # 只有列在此处的用户才能连接
 slots = 8                  # max_wall_time 继承 [user:root]
 ```
 
 规则在启动时强制执行：
 
-- 上面的 `[global]` 键一个都不能少，`[user:root]` 也必须有——它既是 root
-  自己的限额，**也是**其他人的模板：没有专属小节的用户连接时继承它。
+- 上面的 `[global]` 键一个都不能少，`[user:root]` 也必须有——它只定义 root
+  自己的限额。
+- 只有 `config.ini` 中以 `[user:NAME]` 列出的用户（以及 root）才能连接；未列出的
+  UID 会在 accept 时被拒绝。
 - `[user:NAME]` 里缺的键从 `[user:root]` 继承；用户的值超过对应的全局上限
   会被压回（并打印提示）。
 - 配置缺失或写错是**致命错误**——服务端宁可拒绝启动，也不替你猜。

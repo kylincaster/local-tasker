@@ -57,7 +57,7 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 stop_server
 rm -rf "$RUNDIR"; mkdir -p "$RUNDIR"
-cat > "$RUNDIR/config.ini" <<'CFG'
+cat > "$RUNDIR/config.ini" <<CFG
 [global]
 LT_SERVICE_NAME = intel_laptop
 LT_SLOTS = 32
@@ -69,6 +69,10 @@ LT_MAXFINISHED = 1000
 LT_MAXCONN = 128
 
 [user:root]
+slots = 32
+max_wall_time = 604800
+
+[user:$(id -un)]
 slots = 32
 max_wall_time = 604800
 CFG

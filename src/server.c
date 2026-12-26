@@ -536,29 +536,8 @@ static void server_loop(int ls) {
 
       client_cs[nconnections].user = find_user_by_uid(scred.uid);
 
-      if (client_cs[nconnections].user == NULL) {
-        /* Not in [user:*]: inherit the [user:root] template, as specified.
-         * The user is only admitted if the system knows the UID. */
-        struct passwd *pw = getpwuid(scred.uid);
-        if (pw != NULL && (int)vec_size(&users_vec) < USER_MAX) {
-          const struct UserLimit *rl = config_root_limit();
-          struct User *u = (struct User *)calloc(1, sizeof(struct User));
-          if (u != NULL) {
-            u->uid = scred.uid;
-            snprintf(u->name, USER_NAME_WIDTH, "%s", pw->pw_name);
-            u->max_slots = rl->slots;
-            u->max_wall_time = rl->max_wall_time;
-            /* Unlisted users get no config work-tree default and the
-             * deterministic "user:<name>" unlock credential. */
-            work_tree_user_defaults(u);
-            vec_push(&users_vec, u);
-            printf("user '%s' (uid %d) not in config, inheriting [user:root] "
-                   "limits (slots=%d)\n", pw->pw_name, (int)scred.uid,
-                   rl->slots);
-            client_cs[nconnections].user = u;
-          }
-        }
-      }
+      /* Only users explicitly listed in config.ini ([user:NAME], plus
+       * [user:root] for uid 0) may connect. Unknown UIDs are rejected below. */
 
       if (client_cs[nconnections].user == NULL) {
         printf("Unauthorized connection from UID: %d, please check the user configuration file\n", scred.uid);

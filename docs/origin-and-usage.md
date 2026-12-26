@@ -156,19 +156,20 @@ LT_MAXFINISHED = 1000      # how many finished jobs to keep in the list
 LT_MAXCONN = 1000          # maximum concurrent client connections
 LT_RSS_INTERVAL = 5        # RSS sample interval, seconds (0 disables; optional)
 
-[user:root]                # required; also the template for unlisted users
+[user:root]                # required; root's own limits
 slots = 10
 max_wall_time = 604800
 
-[user:alice]
+[user:alice]               # only users listed here may connect
 slots = 8                  # max_wall_time inherited from [user:root]
 ```
 
 Rules, enforced at startup:
 
-- Every `[global]` key above is required, and so is `[user:root]` — which
-  is root's own limit **and** the template for everyone else: a user with
-  no section inherits it when they connect.
+- Every `[global]` key above is required, and so is `[user:root]` — it
+  defines root's own limits.
+- Only users explicitly listed in `config.ini` are admitted; an unlisted UID is
+  rejected with "Unauthorized connection" when it connects.
 - A key missing from `[user:NAME]` inherits from `[user:root]`; a user value
   above the matching global cap is clamped (and reported).
 - Missing or malformed configuration is **fatal** — the server refuses to

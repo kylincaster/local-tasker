@@ -46,8 +46,8 @@ LT_MAXCONN = 1000
 LT_RSS_INTERVAL = 5
 
 
-# [user:root] is required. It defines the root user's own limits AND acts as the
-# default template for every user that has no explicit [user:NAME] section.
+# [user:root] is required and defines root's own limits. Only users explicitly
+# listed with a [user:NAME] section may connect; unlisted users are rejected.
 [user:root]
 slots = 10
 max_wall_time = 604800

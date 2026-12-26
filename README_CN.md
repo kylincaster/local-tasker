@@ -161,11 +161,11 @@ LT_MAXFINISHED = 1000            # 保留的已完成任务数
 LT_MAXCONN = 1000
 LT_RSS_INTERVAL = 5              # RSS 采样间隔（秒），0 表示关闭
 
-[user:root]                      # 必需；同时也是默认模板
+[user:root]                      # 必需；root 自己的限额
 slots = 10
 max_wall_time = 604800
 
-[user:john]
+[user:john]                      # 只有列出的用户才能连接
 slots = 4                        # max_wall_time 继承自 [user:root]
 
 [pidclean.mpi]                   # 可选的 MPI PID Cleaner
@@ -185,7 +185,7 @@ path =                           # 可执行文件白名单；为空则完全不
 
 - `[global]` 和 `[user:root]` 必需，`[global]` 的必填项必须存在。`LT_RSS_INTERVAL` 为可选项（默认 5 秒；0 表示关闭 RSS 采样）。
 - 用户设置的值超过对应全局上限时会被截断到上限，并打印提示。
-- `[user:NAME]` 里没写的项从 `[user:root]` 继承；完全没有配置段的用户，连接时继承全部。
+- `[user:NAME]` 里没写的项从 `[user:root]` 继承；没有配置段的用户在连接时会被拒绝（只有 `config.ini` 里列出的用户才能提交任务）。
 - 未知段/未知键、格式错误的行、非正整数都是致命错误：服务端宁可拒绝启动，也不替你猜。
 - 文件里的相对路径按 config 文件所在目录解析。
 - 用户名通过 `getpwnam()` 解析为 UID，文件里不需要写 UID。

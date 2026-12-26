@@ -69,7 +69,7 @@ int config_reload_users(char *errbuf, size_t errsz);
 const struct LtGlobalConfig *config_global(void);
 const struct LtPidCleanConfig *config_pidclean(void);
 
-/* [user:root]: its own limits and the template for unlisted users. */
+/* [user:root]: root's own limits (uid 0 only). */
 const struct UserLimit *config_root_limit(void);
 
 /* Explicitly configured [user:NAME], or NULL. Values already have inheritance

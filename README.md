@@ -172,11 +172,11 @@ LT_MAXFINISHED = 1000            # finished jobs retained
 LT_MAXCONN = 1000
 LT_RSS_INTERVAL = 5              # RSS sample interval, seconds; 0 disables
 
-[user:root]                      # required; also the default template
+[user:root]                      # required; root's own limits
 slots = 10
 max_wall_time = 604800
 
-[user:john]
+[user:john]                      # only listed users may connect
 slots = 4                        # max_wall_time inherited from [user:root]
 
 [pidclean.mpi]                   # optional MPI PID Cleaner
@@ -207,7 +207,7 @@ Rules, all enforced at startup:
 
 - `[global]` and `[user:root]` are required, and every required `[global]` key must be present. `LT_RSS_INTERVAL` is optional (default 5 s; 0 disables RSS sampling).
 - A user value above the matching global cap is clamped (and reported).
-- Missing keys in `[user:NAME]` are inherited from `[user:root]`; a user with no section inherits all of it on connect.
+- Missing keys in `[user:NAME]` are inherited from `[user:root]`; a user with no section is rejected at connect time (only users listed in `config.ini` are admitted).
 - Unknown sections/keys, malformed lines and non-positive numbers are fatal — the server refuses to start rather than guessing.
 - Relative paths resolve against the config file's directory.
 - Usernames are resolved to UIDs via `getpwnam()`, so no UIDs appear in the file.

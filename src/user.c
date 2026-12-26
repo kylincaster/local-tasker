@@ -98,7 +98,7 @@ void read_user_file(const char *path) {
   /* Build the user table from config.ini:
    *   - every explicitly configured [user:NAME] becomes an entry
    *   - [user:root] provides the limits for uid 0
-   *   - any other user that connects later inherits [user:root] (find_or_add)
+   * Users not listed in config.ini are rejected at accept time.
    * The vec already holds the root entry created by server_main(). */
   const struct UserLimit *rl = config_root_limit();
   struct User *rooth = find_user_by_uid(0);

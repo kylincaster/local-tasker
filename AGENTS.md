@@ -490,15 +490,15 @@ Special states: HOLDING_CLIENT (queue full), DELINK (client disconnected)
 
 ### User auth & slots
 
-The server reads per-user limits from `[user:NAME]` sections of `config.ini` (see **Configuration** below). Usernames are resolved to UIDs via `getpwnam()`. Users are stored in a dynamic `vec_t users_vec` with `struct User` entries. `SO_PEERCRED` on the Unix socket identifies the caller — the server looks up the peer's UID in the user vec. Root (UID 0) has full control. Each user gets a slot budget; jobs specify required slots via `-N`. The client rejects `-N < 1` before it ever contacts the server (`src/client_main.c`, the `-N` branch of `parse_opts()`); `normalize_num_slots()` (`src/jobs.c:253`) is only a server-side guard that clamps jobs submitted by stale or foreign clients to at least one slot.
+The server reads per-user limits from `[user:NAME]` sections of `config.ini` (see **Configuration** below). Usernames are resolved to UIDs via `getpwnam()`. Users are stored in a dynamic `vec_t users_vec` with `struct User` entries. `SO_PEERCRED` on the Unix socket identifies the caller — the server looks up the peer's UID in the user vec and rejects UIDs not listed in `config.ini`. Root (UID 0) has full control. Each user gets a slot budget; jobs specify required slots via `-N`. The client rejects `-N < 1` before it ever contacts the server (`src/client_main.c`, the `-N` branch of `parse_opts()`); `normalize_num_slots()` (`src/jobs.c:253`) is only a server-side guard that clamps jobs submitted by stale or foreign clients to at least one slot.
 
 **config.ini user sections**:
 ```ini
-[user:root]        # required; its limits are also the default template
+[user:root]        # required; root's own limits
 slots = 10
 max_wall_time = 604800
 
-[user:john]
+[user:john]        # must be listed to connect
 slots = 4          # max_wall_time omitted -> inherited from [user:root]
 ```
 
@@ -616,9 +616,12 @@ LT_MAXFINISHED = 1000
 LT_MAXCONN = 1000
 LT_RSS_INTERVAL = 5        # optional; RSS sample seconds, 0 disables
 
-[user:root]                # required; also the template for unlisted users
+[user:root]                # required; root's own limits
 slots = 10
 max_wall_time = 604800
+
+[user:alice]               # only users listed here may connect
+slots = 8
 ```
 
 `LT_MAXCONN` is a request, not a guarantee: `get_max_descriptors()`
@@ -644,9 +647,9 @@ Loading rules, all enforced in `src/config.c`:
   **TODO:** cgroups v2 + MPI PID Cleaner has not been tested yet; verification
   so far is cgroups v1 only.
 - A user value above the matching global cap is clamped (and printed).
-- A key absent from `[user:NAME]` is inherited from `[user:root]`; a user with no
-  section at all gets `[user:root]`'s limits when they connect (`src/server.c`, the
-  accept path).
+- A key absent from `[user:NAME]` is inherited from `[user:root]`.
+- Only users explicitly listed in `config.ini` are admitted; an unlisted UID is
+  rejected at accept time with "Unauthorized connection" (`src/server.c`).
 - Unknown sections/keys, `key` without `=`, and non-positive integers are fatal.
 - Relative paths resolve against the **config file's** directory (absolutised
   with `realpath`), because `server_main()` chdirs to the socket directory.

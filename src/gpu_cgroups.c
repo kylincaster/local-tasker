@@ -12,12 +12,28 @@
     cgroup v2: a BPF_PROG_TYPE_CGROUP_DEVICE program is generated per job and
     attached to the job's cgroup directory before the job PID is moved in.
     cgroup v1: the devices controller (devices.deny / devices.allow) is used in
-    a per-job devices/LOCALTASKER_<jobid>_<pid> group.
+    a per-job devices/LOCALTASKER_<jobid>_<pid> group. The group starts with the
+    inherited allow-all rule, gets a wildcard deny for the NVIDIA major (195),
+    exact denies for every scanned GPU-specific node (uvm/caps/dxg/...), then
+    exact allows for shared control nodes and the job's assigned GPU nodes.
 
-    TODO(cgroup-v1): the v1 devices-controller path is implemented in parallel
-    with the v2 BPF path but has NOT been exercised on a real cgroup v1 host
-    (this development host exposes cgroups v2 only). Verify it there, including
-    wildcard-deny followed by exact-allow semantics on the target kernel.
+    TODO(cgroup-v1): best-effort implementation written without a cgroup v1
+    host available (this development host exposes cgroups v2 only). Before
+    relying on it, run on a real v1 host with the devices controller mounted at
+    $LT_CGROUP_ROOT/devices and verify:
+      1. `make CGROUP_V2=0 GPU=1` builds cleanly and the server starts as root.
+      2. A pure CPU job in devices/<group> cannot open /dev/nvidia* or
+         /dev/dxg; CUDA initialization fails.
+      3. A GPU job may open only its assigned /dev/nvidia<id> plus shared
+         control nodes, and opening a synthetic other GPU (e.g. 195:1) fails.
+      4. Wildcard deny (`c 195:* rwm`) followed by exact allow works on the
+         target kernel (ordering and inherited allow-all semantics).
+      5. Pause/resume retains the group; SIGKILL hub + restart restores rules
+         and gpu_cgroups_cleanup_all() removes stale dead groups; normal job
+         completion removes devices/<group>.
+      6. For WSL, /dev/dxg (10:258) is denied for CPU jobs and allowed only
+         for GPU jobs.
+    Update this comment (and docs/gpu.md) with the result once tested.
 */
 #include <dirent.h>
 #include <errno.h>
@@ -506,61 +522,115 @@ static int gcg_v1_write_file(const char *path, const char *fmt, ...) {
   va_start(ap, fmt);
   len = vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
-  if (len < 0)
+  if (len <= 0 || len >= (int)sizeof(buf))
     return -1;
-  fd = open(path, O_WRONLY | O_APPEND);
+  /* cgroupfs command files are written with offset 0 (no O_APPEND): the
+   * kernel parses the buffer as a rule string rather than file content. */
+  fd = open(path, O_WRONLY | O_CLOEXEC);
   if (fd < 0)
     return -1;
-  w = write(fd, buf, (size_t)len);
+  do {
+    w = write(fd, buf, (size_t)len);
+  } while (w < 0 && errno == EINTR);
   close(fd);
   return w == len ? 0 : -1;
 }
 
-/* TODO(cgroup-v1): untested on a real v1 host. Adds a deny rule for every
- * GPU device node and, for GPU jobs, allows only the assigned GPU(s) + shared
- * control devices. */
+static int gcg_v1_group_has_pid(const char *procs_path, pid_t pid) {
+  FILE *fp = fopen(procs_path, "r");
+  char line[64];
+  int found = 0;
+
+  if (fp == NULL)
+    return 0;
+  while (fgets(line, sizeof(line), fp) != NULL) {
+    if (atoi(line) == (int)pid) {
+      found = 1;
+      break;
+    }
+  }
+  fclose(fp);
+  return found;
+}
+
+/* TODO(cgroup-v1): untested on a real v1 host. Builds the same policy as the
+ * v2 BPF program using devices.deny / devices.allow: deny all NVIDIA (195:*)
+ * and every other scanned GPU-specific node, then allow shared control nodes
+ * and only the job's assigned GPU nodes. A CPU job gets no allow rules. */
 static int gcg_v1_attach(const struct Job *p) {
   struct GcgPolicy pol;
   char group[64];
-  char dir[512];
+  char path[512];
   char deny_path[512];
   char allow_path[512];
   char procs_path[512];
   int i;
+  int existed = 0;
+  const char *root = gcg_v1_devices_root();
 
-  snprintf(dir, sizeof(dir), "%s", gcg_v1_devices_root());
-  if (access(dir, W_OK) != 0) {
+  if (access(root, W_OK) != 0) {
     if (!gcg_v1_warned) {
       gcg_v1_warned = 1;
       warning("GPU cgroup v1 device filter: '%s' unavailable (%s); GPU "
-              "access restriction disabled", dir, strerror(errno));
+              "access restriction disabled", root, strerror(errno));
     }
     return 0;
   }
+
+  /* Refresh the node table so control nodes created after server start
+   * (nvidia-uvm, nvidia-caps, ...) are covered by the policy. */
+  gcg_scan_devices();
+  gcg_build_policy(p, &pol);
+
   snprintf(group, sizeof(group), CGROUP_PATTERN, p->jobid, p->pid);
-  snprintf(dir, sizeof(dir), "%s/%s", gcg_v1_devices_root(), group);
-  if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
-    warning("GPU cgroup v1 device filter: cannot create %s: %s", dir,
+  snprintf(path, sizeof(path), "%s/%s", root, group);
+  if (mkdir(path, 0755) != 0) {
+    if (errno == EEXIST) {
+      existed = 1;
+    } else {
+      warning("GPU cgroup v1 device filter: cannot create %s: %s", path,
+              strerror(errno));
+      return -1;
+    }
+  }
+  snprintf(deny_path, sizeof(deny_path), "%s/devices.deny", path);
+  snprintf(allow_path, sizeof(allow_path), "%s/devices.allow", path);
+  snprintf(procs_path, sizeof(procs_path), "%s/cgroup.procs", path);
+
+  /* Crash-restart restore: a surviving group that already has this PID was
+   * fully configured before the crash (rules are written before the PID is
+   * attached), so rewriting deny/allow would briefly drop the assigned GPU
+   * from a running job. Keep the persisted rules in that case. */
+  if (existed && gcg_v1_group_has_pid(procs_path, p->pid))
+    return 0;
+
+  /* Deny all NVIDIA GPU nodes, then all scanned non-195 GPU-specific nodes. */
+  if (gcg_v1_write_file(deny_path, "c 195:* rwm\n") != 0) {
+    warning("GPU cgroup v1 device filter: cannot write %s: %s", deny_path,
             strerror(errno));
     return -1;
   }
-  snprintf(deny_path, sizeof(deny_path), "%s/devices.deny", dir);
-  snprintf(allow_path, sizeof(allow_path), "%s/devices.allow", dir);
-  snprintf(procs_path, sizeof(procs_path), "%s/cgroup.procs", dir);
-
-  gcg_build_policy(p, &pol);
-  /* Deny all NVIDIA GPU nodes, then all scanned non-195 GPU-specific nodes. */
-  gcg_v1_write_file(deny_path, "c 195:* rwm\n");
-  for (i = 0; i < pol.nrestricted; i++)
-    gcg_v1_write_file(deny_path, "c %u:%u rwm\n", pol.restricted[i].major,
-                      pol.restricted[i].minor);
+  for (i = 0; i < pol.nrestricted; i++) {
+    if (gcg_v1_write_file(deny_path, "c %u:%u rwm\n",
+                          pol.restricted[i].major,
+                          pol.restricted[i].minor) != 0) {
+      warning("GPU cgroup v1 device filter: cannot write %s: %s", deny_path,
+              strerror(errno));
+      return -1;
+    }
+  }
   /* Re-allow only the job's assigned devices and shared nodes. */
-  for (i = 0; i < pol.nallowed; i++)
-    gcg_v1_write_file(allow_path, "c %u:%u rwm\n", pol.allowed[i].major,
-                      pol.allowed[i].minor);
+  for (i = 0; i < pol.nallowed; i++) {
+    if (gcg_v1_write_file(allow_path, "c %u:%u rwm\n", pol.allowed[i].major,
+                          pol.allowed[i].minor) != 0) {
+      warning("GPU cgroup v1 device filter: cannot write %s: %s", allow_path,
+              strerror(errno));
+      return -1;
+    }
+  }
   if (gcg_v1_write_file(procs_path, "%d\n", (int)p->pid) != 0) {
     warning("GPU cgroup v1 device filter: cannot attach pid %d to %s: %s",
-            (int)p->pid, dir, strerror(errno));
+            (int)p->pid, path, strerror(errno));
     return -1;
   }
   return 0;
@@ -574,10 +644,18 @@ static void gcg_v1_cleanup_group(const char *group) {
   for (i = 0; i < 100; i++) {
     if (rmdir(path) == 0 || errno == ENOENT)
       return;
-    if (errno != EBUSY)
+    if (errno != EBUSY) {
+      warning("GPU cgroup v1 device filter: cannot remove %s: %s", path,
+              strerror(errno));
       return;
-    usleep(10000);
+    }
+    usleep(50000);
   }
+  /* If the CPU/freezer cleanup already killed the job's children this should
+   * only happen for a genuinely stuck task; leave a diagnostic for the v1
+   * validation pass rather than failing the whole cleanup path. */
+  warning("GPU cgroup v1 device filter: cannot remove %s after retries "
+          "(EBUSY: process still attached?)", path);
 }
 
 #endif /* CGROUP_V2 */

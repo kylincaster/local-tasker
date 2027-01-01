@@ -24,9 +24,18 @@
 #     section is reported as skipped (driver limitation, not a test failure)
 #
 # TODO(cgroup-v1): the cgroup v1 devices-controller path is implemented in
-# src/gpu_cgroups.c but this host only exposes cgroups v2, so it cannot be
-# tested here. On a cgroup v1 host this script must be extended/validated
-# (devices.deny wildcard + exact devices.allow + cleanup) before relying on it.
+# src/gpu_cgroups.c (see the detailed checklist in its header comment) but this
+# host only exposes cgroups v2, so it cannot be tested here. On a real cgroup
+# v1 host, before relying on it:
+#   1. build with CGROUP_V2=0 GPU=1 and start the hub as root;
+#   2. verify devices/<LOCALTASKER_job_pid>/devices.deny gets "c 195:* rwm"
+#      plus scanned non-195 GPU nodes, and GPU jobs get exact devices.allow
+#      entries for shared control nodes + assigned GPU nodes (CPU jobs none);
+#   3. verify wildcard-deny followed by exact-allow semantics on that kernel,
+#      pure CPU job CUDA open denied, GPU job allowed only its cards;
+#   4. verify pause/restore, SIGKILL hub recovery and devices/<group> cleanup
+#      (and /dev/dxg on WSL);
+#   5. then extend this script with a real v1 branch instead of exiting here.
 #
 # Artifacts are kept by default in ./lt-gpu-root-selftest.XXXXXX.
 # Set LT_GPU_TEST_ALLOW_RUNNING_HUB=1 to allow an overlapping hub.

@@ -136,8 +136,12 @@ GPU 0: NVIDIA GeForce RTX 4060 Laptop GPU | Total: 8188 MiB | Used: 64 MiB | Usa
 实现方式：
 
 - **cgroup v2**（当前宿主机）：为 Job cgroup 动态生成并附加 `BPF_PROG_TYPE_CGROUP_DEVICE` eBPF 程序（直接使用 `bpf()` syscall，无 libbpf 依赖），使用 `BPF_F_ALLOW_MULTI` 保证崩溃重启后重复挂载安全；删除 cgroup 时程序自动释放。崩溃重启后 `gpu_cgroups_restore_active()` 会为恢复的 RUNNING/PAUSE/ABNORMAL 任务重新挂载策略。
-- **cgroup v1**：实现 `/sys/fs/cgroup/devices` 的 `devices.deny` / `devices.allow` 和每 Job devices 子 cgroup。
-  - **TODO(cgroup-v1)**：当前开发/测试主机只有 cgroups v2，v1 路径已实现并保证编译，但尚未在真实 cgroup v1 主机上验证（尤其是通配 deny + 精确 allow 语义与清理流程）；在 v1 主机投入使用前需按 `tools/gpu-root-selftest.sh` 的 TODO 补跑验证。
+- **cgroup v1（尽力实现，待验证）**：使用 `/sys/fs/cgroup/devices` 控制器和每 Job 的 `devices/LOCALTASKER_<jobid>_<pid>` 子 cgroup：
+  - 在创建 CPU/accounting/freezer 子 cgroup 之前先把 Job PID 放入 devices 子 cgroup（此时子进程还在等待 freezer 文件，尚未 exec 用户命令），因此其他控制器创建失败也不会导致 Job 在无 GPU 限制下运行。
+  - 对每个 Job 写入 `devices.deny`：`c 195:* rwm`（覆盖所有 NVIDIA 设备节点）以及扫描到的非 195 GPU 节点（如 `/dev/dxg`）；GPU Job 再按分配结果写入 `devices.allow` 精确放行共享控制节点（`nvidiactl`、`nvidia-modeset`、`nvidia-uvm*`、`nvidia-caps/*`、`dxg`）和分配给它的 `/dev/nvidia<id>`。纯 CPU Job 不写任何 allow。
+  - 每次 attach 前重新扫描 `/dev`，使启动后新增的 `nvidia-uvm`、`nvidia-caps` 节点也能进入策略；attach 使用非 `O_APPEND` 的 cgroup 命令写入，并在写规则失败时拒绝继续、记录告警。
+  - Job 完成后删除 devices 子 cgroup（EBUSY 重试并记录告警）；服务端崩溃重启时保留存活 PID 的子 cgroup，若该组已包含当前 PID 则保留原有规则（避免重写 deny/allow 时短暂断开运行中的 GPU Job），否则按恢复后的 Job 分配重新写入规则；`gpu_cgroups_cleanup_all()` 清理 PID 已不存在的遗留 devices 子 cgroup。
+  - **TODO(cgroup-v1)**：以上 v1 路径在本机（仅 cgroups v2）无法实测，尚未在真实 cgroup v1 主机上验证，尤其是通配 deny + 精确 allow 语义、`nvidia-uvm` 动态设备号以及 cleanup/崩溃恢复流程。后续在 v1 服务器上按 `src/gpu_cgroups.c` 头部注释和 `tools/gpu-root-selftest.sh` 中的 TODO 清单验证后，再把结果更新到这里。
 
 ## 8. SQLite 持久化与崩溃恢复
 

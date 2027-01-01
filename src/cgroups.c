@@ -563,6 +563,7 @@ static int cgroups_v1_cpu(const struct Job *job, int jobid, pid_t pid,
     char group[64];
     int err = 0;
 
+    (void)job; /* GPU policy is applied in cgroups_create_job() on v1 */
     cg_group_name(jobid, pid, group, sizeof(group));
     snprintf(buf, sizeof(buf), CGROUP_V1_CPU_DIR "/%s", group);
     printf("Create cgroups folder at %s\n", buf);
@@ -588,14 +589,6 @@ static int cgroups_v1_cpu(const struct Job *job, int jobid, pid_t pid,
                         "running without CPU limit\n", jobid);
         err = 1;
     }
-
-#ifdef LT_GPU
-    /* The freezer cgroup is created after this function returns; the child
-     * waits for it before forking the command, so configuring the v1 devices
-     * group now covers the whole job lifetime. */
-    if (gpu_cgroups_enforce_job(job, buf) != 0)
-        warning("Job %i: GPU cgroup v1 device policy not applied", jobid);
-#endif
 
     snprintf(path, sizeof(path), "%s/cgroup.procs", buf);
     if (cg_write(path, "%d", pid) != 0) {
@@ -1365,6 +1358,15 @@ void cgroups_create_job(const struct Job *p) {
     cgroups_v2_cpu(p, p->jobid, p->pid, cpus);
     cgroups_accounting_create(p->jobid, p->pid);
 #else
+#ifdef LT_GPU
+    /* v1 devices controller: attach the job PID to its per-job devices group
+     * BEFORE creating the CPU/accounting/freezer groups. The child process is
+     * still waiting for the freezer directory (cgroups_freeze_ok), so it has
+     * not execed the job command yet, and a failure in any other controller
+     * cannot leave the job running without the GPU device policy. */
+    if (gpu_cgroups_enforce_job(p, NULL) != 0)
+        warning("Job %i: GPU cgroup v1 device policy not applied", p->jobid);
+#endif
     cgroups_v1_cpu(p, p->jobid, p->pid, cpus);
     /* Attach the process to cpuacct/memory before the freezer cgroup exists:
      * execute.c waits for the freezer file, so the actual command and every

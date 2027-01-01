@@ -255,8 +255,11 @@ GPU testing: `tools/gpu_probe.c` is a real CUDA driver probe (dlopen
 `libcuda.so.1`, no nvcc) and `tools/gpu-root-selftest.sh` is the root-sudo
 end-to-end GPU/cgroup-v2/SQLite-crash test (`sudo ./tools/gpu-root-selftest.sh`).
 It uses a private build/socket/DB. cgroup v1 device isolation is implemented in
-`src/gpu_cgroups.c` but marked `TODO(cgroup-v1)` because this host exposes only
-v2; validate it on a real v1 host before relying on it.
+`src/gpu_cgroups.c` (best-effort: wildcard deny + exact allow, attached before
+the other v1 cgroups) and build-checked with `make CGROUP_V2=0 GPU=1`, but
+marked `TODO(cgroup-v1)` because this host exposes only v2; validate it on a
+real v1 host following the checklist in `src/gpu_cgroups.c`,
+`tools/gpu-root-selftest.sh` and `docs/gpu.md` before relying on it.
 
 Starting a server as a non-root user is refused by design, and cgroup setup
 requires writable controllers, so functional tests need root or a user namespace
@@ -613,7 +616,10 @@ See `docs/gpu.md` for the full reference. Summary of files:
 - `src/gpu_cgroups.c`: cgroup device isolation — v2 `BPF_PROG_TYPE_CGROUP_DEVICE`
   program attached per job (CPU jobs denied all GPU nodes; GPU jobs only their
   assigned cards/shared control nodes); v1 devices controller implementation
-  marked `TODO(cgroup-v1)` (untested on this v2-only host).
+  (wildcard deny + exact allow in a per-job devices cgroup, attached before the
+  other v1 cgroups, rescanning nodes per attach) is marked `TODO(cgroup-v1)` —
+  build-checked (`make CGROUP_V2=0 GPU=1`) but untested on this v2-only host;
+  see the checklist in `src/gpu_cgroups.c` and `tools/gpu-root-selftest.sh`.
 - `src/gpu_db.c`: separate SQLite `GpuJobs` table, crash-safe ordering and
   orphan cleanup.
 - Environment: `GPU_MEMORY_POLICY` (`increase`/`kill`), per-user `gpu_memory`

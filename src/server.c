@@ -56,6 +56,9 @@
 #ifdef LT_CPU_BIND
 #include "cpu_bind.h"
 #endif
+#ifdef LT_GPU
+#include "gpu.h"
+#endif
 #ifdef ENABLE_PID_CLEANER
 #include "pidclean.h"
 #endif
@@ -184,6 +187,9 @@ static void server_shutdown(void) {
 
 #ifdef ENABLE_PID_CLEANER
   pidclean_stop();
+#endif
+#ifdef LT_GPU
+  gpu_shutdown();
 #endif
 
   if (dumpfilename != NULL) {
@@ -440,6 +446,16 @@ void server_main(int notify_fd, char *_path) {
    * low-frequency poller. Purely optional — jobs run normally without it. */
   resource_init();
 
+#ifdef LT_GPU
+  /* Discover GPU devices, validate [GPU.config], ensure the shared MPS
+   * service and resolve per-user GPU quotas. A failure (no GPU, NVML missing,
+   * ...) is not fatal: the server keeps running for CPU jobs and GPU requests
+   * are rejected by gpu_validate_request()/gpu_job_allocate(). */
+  if (gpu_init() != 0)
+      warning("GPU initialization failed; GPU jobs will be rejected");
+  gpu_user_quota_load_all();
+#endif
+
   if (notify_fd != 0)
     notify_parent(notify_fd);
 
@@ -462,10 +478,20 @@ void server_main(int notify_fd, char *_path) {
 #ifdef LT_CPU_BIND
   cgroups_restore_all_cpu_bind();
 #endif
+#ifdef LT_GPU
+  /* Re-apply the GPU device-access cgroup policy (CPU jobs denied all GPU
+   * devices, GPU jobs limited to their restored assignments). */
+  gpu_cgroups_restore_active();
+#endif
 #ifdef ENABLE_PID_CLEANER
   /* Background MPI PID Cleaner: only started when [pidclean.mpi] has a
    * non-empty path whitelist. */
   pidclean_start(config_pidclean());
+#endif
+#ifdef LT_GPU
+  /* Independent GPU memory-monitoring thread. The main thread consumes its
+   * measurements via gpu_tick() in server_loop(). */
+  gpu_monitor_start();
 #endif
   printf("Start main server loops...\n");
   server_loop(ls);
@@ -616,6 +642,13 @@ static void server_loop(int ls) {
         }
     }
 
+#ifdef LT_GPU
+    /* Main-thread GPU tick: merge monitor measurements into active jobs,
+     * apply the overuse policy (increase/kill) and persist max usage. It runs
+     * even when no client is connected. */
+    gpu_tick();
+#endif
+
     next_run_job();
     s_check_holdon();
   } // end of while (keep_loop)
@@ -626,6 +659,10 @@ static void server_loop(int ls) {
 static void end_server(int ls) {
 #ifdef ENABLE_PID_CLEANER
   pidclean_stop();
+#endif
+#ifdef LT_GPU
+  /* Stop the monitor thread before destroying jobs / closing SQLite. */
+  gpu_shutdown();
 #endif
   close(ls);
   unlink(path);
@@ -904,7 +941,13 @@ static enum Break client_read(int index) {
       */
   case LIST:
     term_width = clamp_term_width(m.u.list.term_width);
-    s_list(s, user, m.u.list.list_format, m.jobid, &auth);
+    s_list(s, user, m.u.list.list_format, m.jobid, &auth,
+#ifdef LT_GPU
+           m.u.list.gpu_detail
+#else
+           0
+#endif
+    );
 
     /* We must actively close, meaning End of Lines */
     close(s);
@@ -912,7 +955,7 @@ static enum Break client_read(int index) {
     break;
   case LIST_ALL:
     term_width = clamp_term_width(m.u.list.term_width);
-    s_list(s, 0, m.u.list.list_format, m.jobid, &auth); // list all
+    s_list(s, 0, m.u.list.list_format, m.jobid, &auth, 0); // list all
 
     /* We must actively close, meaning End of Lines */
     close(s);

@@ -46,7 +46,8 @@ static void init_version() {
   sprintf(version,
           "LocalTasker %s - a multi-user job scheduler like slurm.\n"
           "Build: cgroups " LT_MAKE_STR(LT_CG_VARIANT)
-          ", cpu-bind " LT_MAKE_STR(LT_BIND_VARIANT) ", " LT_BUILD_KIND "\n"
+          ", cpu-bind " LT_MAKE_STR(LT_BIND_VARIANT)
+          ", gpu " LT_MAKE_STR(LT_GPU_VARIANT) ", " LT_BUILD_KIND "\n"
           "Copyright (C) 2007-%d  Kylin JIANG - Duc Nguyen - Lluis Batlle i "
           "Rossell\n",
           lt_version, 2026);
@@ -203,6 +204,8 @@ static struct option longOptions[] = {
     {"at", required_argument, NULL, 0},
     {"on-finish", required_argument, NULL, 0},
     {"start-service", no_argument, NULL, 0},
+    {"gpu", required_argument, NULL, 'g'},
+    {"gpu-detail", no_argument, NULL, 0},
     {"work-tree", required_argument, NULL, 0},
     /* optional_argument: root may write --unlock-tag alone; a non-root user
      * supplies the credential as --unlock-tag=<credential> (see the check
@@ -223,7 +226,7 @@ void parse_opts(int argc, char **argv) {
   while (1) {
     c = getopt_long(
         argc, argv,
-        ":AXRTVhKzClnfeBa:F:t:c:o:p:w:k:r:u:s:U:qi:N:J:L:dS:D:W:O:M:",
+        ":AXRTVhKzClnfeBa:F:t:c:o:p:w:k:r:u:s:U:qi:N:J:L:dS:D:W:O:M:g:",
         longOptions, &optionIdx);
 
     if (c == -1)
@@ -332,9 +335,15 @@ void parse_opts(int argc, char **argv) {
         command_line.unlock_credential = optarg;
       } else if (strcmp(longOptions[optionIdx].name, "show-credential") == 0) {
         command_line.request = c_SHOW_CREDENTIAL;
-      } else if (strcmp(longOptions[optionIdx].name,
-                        "clear-finished-jobs") == 0) {
+      } else if (strcmp(longOptions[optionIdx].name, "clear-finished-jobs") == 0) {
         command_line.request = c_CLEAR_FINISHED_JOBS;
+      } else if (strcmp(longOptions[optionIdx].name, "gpu-detail") == 0) {
+#ifdef LT_GPU
+        command_line.gpu_detail = 1;
+#else
+        error("Error: this LocalTasker build has no GPU support "
+              "(rebuild with GPU=1)\n");
+#endif
       } else {
         error("Error: invalid option %s", longOptions[optionIdx].name);
       }
@@ -503,6 +512,16 @@ void parse_opts(int argc, char **argv) {
     case 'B':
       /* I picked 'B' quite at random among the letters left */
       command_line.wait_enqueuing = 0;
+      break;
+    case 'g':
+#ifdef LT_GPU
+      if (command_line.gpu_spec != NULL)
+        error("Error: -g/--gpu was given more than once.\n");
+      command_line.gpu_spec = optarg;
+#else
+      error("Error: this LocalTasker build has no GPU support "
+            "(rebuild with GPU=1)\n");
+#endif
       break;
     case 'R':
       command_line.request = c_COUNT_RUNNING;
@@ -677,6 +696,12 @@ void parse_opts(int argc, char **argv) {
     }
   }
 
+#ifdef LT_GPU
+  if (command_line.gpu_spec != NULL && command_line.request != c_QUEUE) {
+    error("Error: -g/--gpu can only be used when submitting a job.\n");
+  }
+#endif
+
   command_line.linux_cmd = charArray_string(argc, argv);
 
   if (command_line.request != c_SHOW_HELP &&
@@ -787,6 +812,9 @@ static void print_help(const char *cmd) {
   printf("  -K              Stop server (root only)\n");
   printf("  -C              Clear finished jobs\n");
   printf("  -l              Show job list (default; id# = work-tree tagged)\n");
+#ifdef LT_GPU
+  printf("  --gpu-detail    Show per-GPU memory status in the job list\n");
+#endif
   printf("  -S [num]        Get/set max slots (root only)\n");
   printf("  -t [id]         Tail last 10 lines\n");
   printf("  -c [id]         Show complete output\n");
@@ -815,6 +843,10 @@ static void print_help(const char *cmd) {
   printf("  -W [ids]        Run after successful (exit 0) job IDs\n");
   printf("  -L [label]      Assign a label\n");
   printf("  -N [num]        Request slots (default 1, minimum 1)\n");
+#ifdef LT_GPU
+  printf("  -g, --gpu [spec] Request GPU memory, e.g. \"8G,12G\" (auto),\n");
+  printf("                   \"0=8G,1=12G\" or \"0=8G\" (specific GPU IDs)\n");
+#endif
 }
 
 static void print_version() { puts(version); }

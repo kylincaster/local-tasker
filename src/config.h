@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 
 #include "worktree.h"
+#include "gpu.h"
 
 /* Hard limits: a config value above these is rejected, not clamped, because
  * silently accepting nonsense hides operator mistakes. */
@@ -23,6 +24,9 @@
 #define PIDCLEAN_MAX_PATHS 64
 #define PIDCLEAN_SELECT_MAX 256
 #define PIDCLEAN_GROUP_MAX USER_LIMIT_NAME_MAX
+#define CONFIG_GPU_MEM_MAX 1024
+#define CONFIG_GPU_ID_MAX 256
+#define DEFAULT_GPU_MONITOR_INTERVAL 5
 
 /* Effective [global] settings after parsing and validation. */
 struct LtGlobalConfig {
@@ -39,12 +43,25 @@ struct LtGlobalConfig {
 
 /* Per-user limits. slots / max_wall_time are -1 until resolved by inheritance.
  * credential is the optional, non-inherited --unlock-tag credential
- * (empty = the auto-generated "user:<name>" fallback). */
+ * (empty = the auto-generated "user:<name>" fallback). gpu_memory is the raw
+ * GPU quota string ("0=8G,1=12G"); it IS inherited from [user:root]. */
 struct UserLimit {
   char name[USER_LIMIT_NAME_MAX];
   int slots;
   int64_t max_wall_time;
   char credential[LT_CREDENTIAL_MAX];
+  char gpu_memory[CONFIG_GPU_MEM_MAX];
+  int has_gpu_memory;
+};
+
+/* Optional [GPU.config] section. GPU_ID may be omitted (use all GPUs).
+ * policy values: "increase" or "kill"; monitor_interval is seconds. */
+struct LtGpuConfig {
+  char gpu_id_list[CONFIG_GPU_ID_MAX];
+  int has_gpu_id_list;
+  int policy;
+  int has_policy;
+  int monitor_interval;
 };
 
 /* Optional [pidclean.mpi] section. path_count == 0 means the MPI PID Cleaner
@@ -68,6 +85,7 @@ int config_reload_users(char *errbuf, size_t errsz);
 
 const struct LtGlobalConfig *config_global(void);
 const struct LtPidCleanConfig *config_pidclean(void);
+const struct LtGpuConfig *config_gpu(void);
 
 /* [user:root]: root's own limits (uid 0 only). */
 const struct UserLimit *config_root_limit(void);

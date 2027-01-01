@@ -122,6 +122,8 @@ struct CommandLine {
   int64_t schedule_time;
   int64_t wait_time;      /* --wait-time seconds */
   int has_wait_time;      /* 1 if --wait-time was given */
+  char *gpu_spec;         /* -g / --gpu request string (GPU builds only) */
+  int gpu_detail;         /* --gpu-detail for list */
   enum ListFormat list_format;
 };
 

@@ -33,7 +33,17 @@
  *       (m.u.runjob.env_size); ANSWER_STATE carries m.u.state_info.failed.
  *       A pre-733 client would desync on the trailing RUNJOB bytes, so it must
  *       fail the version check instead. */
-enum { CMD_LEN = 500, PROTOCOL_VERSION = 737 };
+enum { CMD_LEN = 500 };
+#ifdef LT_GPU
+/* v738 (GPU build): NEWJOB carries a trailing GPU request string and the LIST
+ * payload carries the --gpu-detail flag. The GPU and CPU builds have different
+ * struct layouts, so they use different protocol versions and reject each
+ * other cleanly. */
+#define LT_PROTOCOL_VERSION 738
+#else
+#define LT_PROTOCOL_VERSION 737
+#endif
+enum { PROTOCOL_VERSION = LT_PROTOCOL_VERSION };
 
 enum MsgTypes {
   KILL_SERVER,
@@ -153,6 +163,9 @@ struct Msg {
       time_t start_time;
       int64_t wall_time;
       int64_t schedule_time;
+#ifdef LT_GPU
+      int gpu_spec_size; /* trailing NUL-terminated -g spec after env */
+#endif
     } newjob;
     struct {
       int ofilename_size;
@@ -181,6 +194,9 @@ struct Msg {
     struct {
       int term_width;
       enum ListFormat list_format;
+#ifdef LT_GPU
+      int gpu_detail; /* 1 = include --gpu-detail lines */
+#endif
     } list;
     struct {
       pid_t pid;

@@ -252,9 +252,9 @@ void error_file_banner(const char *socket_path) {
 
     format_date_time(date, sizeof(date));
     fprintf(out,
-            "%s ===== LocalTasker server start version=%s cgroups=%s cpu-bind=%s pid=%i socket=%s max_jobs=%i max_slots=%i =====\n",
+            "%s ===== LocalTasker server start version=%s cgroups=%s cpu-bind=%s gpu=%s pid=%i socket=%s max_jobs=%i max_slots=%i =====\n",
             date, LT_MAKE_STR(LT_VERSION), LT_MAKE_STR(LT_CG_VARIANT),
-            LT_MAKE_STR(LT_BIND_VARIANT), getpid(),
+            LT_MAKE_STR(LT_BIND_VARIANT), LT_MAKE_STR(LT_GPU_VARIANT), getpid(),
             socket_path != NULL ? socket_path : "", max_jobs, max_slots);
 
     /* this will close the fd also */

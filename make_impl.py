@@ -37,6 +37,10 @@ Usage
     ./make.py --pid-clean
     ./make.py --no-pid-clean
 
+    # GPU support is enabled automatically when an NVIDIA GPU is detected:
+    ./make.py --gpu         # force GPU support on
+    ./make.py --no-gpu      # build the CPU-only variant
+
 Exit status: 0 on success, 1 on an environment/config problem, 2 on bad usage.
 """
 
@@ -353,6 +357,105 @@ def detect_cgroups() -> Detected:
     )
 
 
+GPU_SMI_FALLBACKS = ("/usr/lib/wsl/lib/nvidia-smi", "/usr/bin/nvidia-smi")
+
+
+def detect_gpu() -> Detected:
+    """Detect NVIDIA GPUs through the nvidia-smi CLI.
+
+    The GPU implementation shells out to nvidia-smi, so no NVML/CUDA headers
+    are needed for the build. Detection succeeds when nvidia-smi exits 0 and
+    prints at least one parseable device line.
+    """
+    tool = shutil.which("nvidia-smi")
+    if not tool:
+        for candidate in GPU_SMI_FALLBACKS:
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                tool = candidate
+                break
+    if not tool:
+        return Detected(
+            available=False,
+            count=0,
+            tool=None,
+            devices=[],
+            reason="nvidia-smi not found (checked PATH, "
+                   "/usr/lib/wsl/lib/nvidia-smi, /usr/bin/nvidia-smi)",
+            note="GPU support unavailable; building the CPU-only variant",
+        )
+
+    cmd = [tool, "--query-gpu=index,name,memory.total,uuid,pci.bus_id",
+           "--format=csv,noheader,nounits"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        return Detected(
+            available=False, count=0, tool=tool, devices=[],
+            reason="nvidia-smi timed out after 10s",
+            note="GPU support unavailable; building the CPU-only variant",
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        return Detected(
+            available=False, count=0, tool=tool, devices=[],
+            reason=f"cannot run nvidia-smi: {exc}",
+            note="GPU support unavailable; building the CPU-only variant",
+        )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        reason = f"nvidia-smi exited with status {proc.returncode}"
+        if detail:
+            reason += f": {detail[0]}"
+        return Detected(
+            available=False, count=0, tool=tool, devices=[],
+            reason=reason,
+            note="GPU support unavailable; building the CPU-only variant",
+        )
+
+    devices: list[Detected] = []
+    for line in (proc.stdout or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 5:
+            continue
+        try:
+            index = int(parts[0])
+            memory = int(float(parts[-3])) if parts[-3] else 0
+        except (ValueError, TypeError):
+            continue
+        name = ",".join(parts[1:-3]).strip()
+        uuid = parts[-2]
+        bus_id = parts[-1]
+        devices.append(Detected(
+            index=index,
+            name=name,
+            memory=memory,
+            memory_total=memory,
+            memory_mb=memory,
+            uuid=uuid,
+            bus_id=bus_id,
+            pci_bus_id=bus_id,
+        ))
+
+    if not devices:
+        return Detected(
+            available=False, count=0, tool=tool, devices=[],
+            reason="nvidia-smi reported no NVIDIA GPUs",
+            note="GPU support unavailable; building the CPU-only variant",
+        )
+
+    names = ", ".join(dev.name for dev in devices)
+    return Detected(
+        available=True,
+        count=len(devices),
+        tool=tool,
+        devices=devices,
+        reason=None,
+        note=f"{len(devices)} NVIDIA GPU(s) detected: {names}",
+    )
+
+
 def compile_probe(source: str, extra: list[str] | None = None) -> tuple[bool, str]:
     """Compile+link a tiny program. Returns (success, diagnostic)."""
     cc = os.environ.get("CC", "cc")
@@ -552,6 +655,15 @@ def strip_inline_comment(value: str) -> str:
     return value.strip()
 
 
+def unquote_config_value(value: str) -> str:
+    """Strip one pair of matching surrounding quotes, like config.c."""
+    n = len(value)
+    if n >= 2 and ((value[0] == '"' and value[-1] == '"')
+                   or (value[0] == "'" and value[-1] == "'")):
+        return value[1:-1]
+    return value
+
+
 class ConfigProblem(Exception):
     pass
 
@@ -573,6 +685,7 @@ def parse_config(path: Path) -> Detected:
     pidclean_keys: set[str] = set()
     seen_pidclean = False
     pidclean_path_block = False
+    gpu_config: dict[str, str] = {}
     section: str | None = None
     seen_global = False
     seen_root = False
@@ -596,10 +709,13 @@ def parse_config(path: Path) -> Detected:
             elif name == "pidclean.mpi":
                 section = "pidclean.mpi"
                 seen_pidclean = True
+            elif name == "GPU.config":
+                section = "GPU.config"
             else:
                 raise ConfigProblem(
                     f"line {lineno}: unknown section '[{name}]' "
-                    "(expected [global], [user:NAME] or [pidclean.mpi])")
+                    "(expected [global], [user:NAME], [GPU.config] or "
+                    "[pidclean.mpi])")
             continue
         if "=" not in line:
             if section == "pidclean.mpi" and pidclean_path_block:
@@ -621,9 +737,7 @@ def parse_config(path: Path) -> Detected:
                 raise ConfigProblem(
                     f"line {lineno}: unknown key '{key}' in [pidclean.mpi]")
             if key == "select":
-                sval = value
-                if len(sval) >= 2 and sval[0] == sval[-1] and sval[0] in "\"'":
-                    sval = sval[1:-1]
+                sval = unquote_config_value(value)
                 if not sval:
                     raise ConfigProblem(
                         f"line {lineno}: [pidclean.mpi] select must not be empty")
@@ -637,6 +751,34 @@ def parse_config(path: Path) -> Detected:
                     raise ConfigProblem(
                         f"line {lineno}: [pidclean.mpi] group must not be empty")
             pidclean_keys.add(key)
+            continue
+        if section == "GPU.config":
+            if key not in ("GPU_ID", "GPU_MEMORY_POLICY", "GPU_OVERUSE_POLICY",
+                           "GPU_MONITOR_INTERVAL"):
+                raise ConfigProblem(
+                    f"line {lineno}: unknown key '{key}' in [GPU.config]")
+            if key == "GPU_ID":
+                sval = unquote_config_value(value)
+                if not sval:
+                    raise ConfigProblem(
+                        f"line {lineno}: [GPU.config] GPU_ID must not be empty")
+                tokens = [tok.strip() for tok in sval.split(",")]
+                if any(not tok.isdigit() for tok in tokens):
+                    raise ConfigProblem(
+                        f"line {lineno}: [GPU.config] GPU_ID must be a "
+                        f"comma-separated list of GPU IDs (got '{value}')")
+            elif key in ("GPU_MEMORY_POLICY", "GPU_OVERUSE_POLICY"):
+                sval = unquote_config_value(value).lower()
+                if sval not in ("increase", "kill"):
+                    raise ConfigProblem(
+                        f"line {lineno}: [GPU.config] {key} must be "
+                        f"'increase' or 'kill' (got '{value}')")
+            elif key == "GPU_MONITOR_INTERVAL":
+                if not value.isdigit() or int(value) <= 0:
+                    raise ConfigProblem(
+                        f"line {lineno}: [GPU.config] GPU_MONITOR_INTERVAL must "
+                        f"be a positive integer (got '{value}')")
+            gpu_config[key] = value
             continue
         if section == "global":
             if key not in GLOBAL_KEYS:
@@ -653,15 +795,16 @@ def parse_config(path: Path) -> Detected:
                 glob.setdefault(key, value)
                 misplaced_globals.append(key)
                 continue
-            if key not in ("slots", "max_wall_time", "credential"):
+            if key not in ("slots", "max_wall_time", "credential",
+                           "gpu_memory"):
                 raise ConfigProblem(
                     f"line {lineno}: unknown key '{key}' in [user:{user}]")
-            if key == "credential":
-                # Optional --unlock-tag credential; config.c treats it as an
-                # opaque non-empty string and never inherits it from root.
-                if not value:
+            if key in ("credential", "gpu_memory"):
+                # Optional strings. credential is not inherited; gpu_memory
+                # is inherited from [user:root] like slots/max_wall_time.
+                if not unquote_config_value(value):
                     raise ConfigProblem(
-                        f"line {lineno}: [user:{user}] credential must not be "
+                        f"line {lineno}: [user:{user}] {key} must not be "
                         "empty")
                 users[user][key] = value
                 continue
@@ -736,7 +879,8 @@ def parse_config(path: Path) -> Detected:
         effective[name] = Detected(slots=slots, max_wall_time=wall, explicit=True)
 
     return Detected(global_=glob, users=users, effective=effective,
-                    clamped=clamped, misplaced_globals=misplaced_globals)
+                    clamped=clamped, misplaced_globals=misplaced_globals,
+                    gpu_config=gpu_config)
 
 
 # ---------------------------------------------------------------------------
@@ -761,7 +905,9 @@ def propose_slots(cpu: Detected, cpu_bind: bool,
 
 
 def propose_mode(cpu: Detected, cg: Detected, tc: Detected,
-                 topo: Detected | None = None) -> tuple[str, list[str]]:
+                 topo: Detected | None = None,
+                 gpu: Detected | None = None,
+                 gpu_choice: bool | None = None) -> tuple[str, list[str]]:
     """Pick the build mode that matches this host's cgroup backend.
 
     Deliberately conservative: CPU binding is never enabled automatically. It is
@@ -770,6 +916,8 @@ def propose_mode(cpu: Detected, cg: Detected, tc: Detected,
     recommendation stays on the plain build and the binding modes are only
     reported as available. The cgroup backend, in contrast, *must* match the
     host or the server refuses to start, so that is what the proposal follows.
+    GPU support is orthogonal to the mode and is enabled automatically when an
+    NVIDIA GPU is detected (unless --no-gpu was given).
     """
     notes: list[str] = []
 
@@ -784,6 +932,33 @@ def propose_mode(cpu: Detected, cg: Detected, tc: Detected,
         else:
             notes.append("CPU binding is unavailable: topology.h cannot be "
                          f"generated ({topo.error if topo else 'unknown reason'})")
+
+    def gpu_note() -> None:
+        if gpu is None:
+            return
+        names = ", ".join(f"GPU {d.index} {d.name} ({d.memory_total} MiB)"
+                          for d in gpu.devices)
+        if gpu_choice is True:
+            if gpu.available:
+                notes.append(f"GPU support enabled by --gpu: {names}")
+            else:
+                notes.append("GPU support forced on by --gpu, but no NVIDIA GPU "
+                             f"was detected: {gpu.reason}")
+        elif gpu_choice is False:
+            if gpu.available:
+                notes.append(f"GPU support disabled by --no-gpu (detected: "
+                             f"{names})")
+            else:
+                notes.append(f"GPU support disabled by --no-gpu: {gpu.reason}")
+        elif gpu.available:
+            notes.append("GPU support enabled automatically "
+                         f"(auto-detected {len(gpu.devices)} NVIDIA GPU(s): "
+                         f"{names})")
+        else:
+            notes.append(f"GPU support unavailable: {gpu.reason}; building "
+                         "the CPU-only variant")
+
+    gpu_note()
 
     if not tc.gnu11_ok:
         notes.append("no working C compiler: nothing can be built")
@@ -932,14 +1107,38 @@ def read_build_config(path: Path) -> dict[str, str]:
         m = re.match(r"\s*LT_DEFAULT_PID_CLEANER\s*:?=\s*(\S+)", line)
         if m:
             values["pid_cleaner"] = m.group(1)
+            continue
+        m = re.match(r"\s*LT_DEFAULT_GPU\s*:?=\s*(\S+)", line)
+        if m:
+            values["gpu"] = m.group(1)
     return values
 
 
 def write_build_config(mode: str, cpu: Detected, cg: Detected, tc: Detected,
                        path: Path, dry_run: bool,
                        topology: tuple[str, bool] | None = None,
-                       pid_cleaner: bool = False) -> bool:
+                       pid_cleaner: bool = False,
+                       gpu: Detected | None = None,
+                       gpu_enabled: bool | None = None) -> bool:
+    if gpu_enabled is None:
+        gpu_enabled = bool(gpu is not None and gpu.available)
     pid_cleaner_state = "enabled" if pid_cleaner else "disabled (default)"
+    if gpu_enabled:
+        if gpu is not None and gpu.available:
+            devices = ", ".join(
+                f"GPU {d.index} {d.name} ({d.memory_total} MiB)"
+                for d in gpu.devices)
+            gpu_state = f"enabled ({len(gpu.devices)} NVIDIA GPU(s) detected: {devices})"
+        else:
+            gpu_state = ("enabled (forced; no NVIDIA GPU detected at "
+                         "configure time)")
+    else:
+        if gpu is not None and gpu.available:
+            gpu_state = "disabled (--no-gpu)"
+        elif gpu is not None:
+            gpu_state = f"disabled (no NVIDIA GPU detected: {gpu.reason})"
+        else:
+            gpu_state = "disabled"
     body = f"""\
 # build-config.mk — GENERATED by make.py. Do not edit.
 #
@@ -955,21 +1154,25 @@ def write_build_config(mode: str, cpu: Detected, cg: Detected, tc: Detected,
 #     make CGROUP_V2=0      # force cgroups v1
 #     make LT_CPU_BIND=1    # enable CPU binding
 #     make PID_CLEANER=1    # enable MPI PID Cleaner (or 0 to compile it out)
+#     make GPU=0            # force CPU-only build (make GPU=1 forces GPU on)
 #
 # Delete this file and a plain `make` still works (release, cgroups v1, no
-# binding, no MPI PID Cleaner). Nothing here is re-detected during a build.
+# binding, no MPI PID Cleaner, GPU off). Nothing here is re-detected during a
+# build.
 
 # Confirmed with make.py on {time.strftime("%Y-%m-%d %H:%M:%S")}
 # Host: {cpu.logical} logical CPUs ({cpu.physical} cores, {cpu.numa_nodes} NUMA
 #       nodes, SMT {'on' if cpu.smt else 'off'}), cgroups {cg.effective},
 #       cc {tc.cc_version or 'unknown'}
 # Mode: {MODES[mode]['label']}
+# GPU support: {gpu_state}
 # MPI PID Cleaner: {pid_cleaner_state}
 
 LT_DEFAULT_DEBUG      := {MODES[mode]['debug']}
 LT_DEFAULT_CGROUP_V2  := {MODES[mode]['cgroup_v2']}
 LT_DEFAULT_CPU_BIND   := {MODES[mode]['cpu_bind']}
 LT_DEFAULT_PID_CLEANER := {1 if pid_cleaner else 0}
+LT_DEFAULT_GPU := {1 if gpu_enabled else 0}
 """
 
     if topology is not None:
@@ -988,6 +1191,7 @@ DEBUG      ?= $(LT_DEFAULT_DEBUG)
 CGROUP_V2  ?= $(LT_DEFAULT_CGROUP_V2)
 LT_CPU_BIND ?= $(LT_DEFAULT_CPU_BIND)
 PID_CLEANER ?= $(LT_DEFAULT_PID_CLEANER)
+GPU ?= $(LT_DEFAULT_GPU)
 """
     if dry_run:
         info(f"would write {path.name} (mode: {mode})")
@@ -996,8 +1200,18 @@ PID_CLEANER ?= $(LT_DEFAULT_PID_CLEANER)
     return True
 
 
+def quote_config_string(value: str) -> str:
+    """Keep an already-quoted string as-is, otherwise quote it."""
+    text = value.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        return text
+    return f'"{text}"'
+
+
 def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
-                      cpu: Detected) -> str:
+                      cpu: Detected,
+                      gpu: Detected | None = None,
+                      gpu_enabled: bool | None = None) -> str:
     def comment(key: str) -> str:
         return {
             "LT_SERVICE_NAME": "Service name shown in the job-list header "
@@ -1046,6 +1260,15 @@ def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
         lines.append(f"max_wall_time = {root['max_wall_time']}")
     if "credential" in root:
         lines.append(f"credential = {root['credential']}")
+    if "gpu_memory" in root:
+        lines.append(f"gpu_memory = {quote_config_string(root['gpu_memory'])}")
+    else:
+        lines += [
+            "# Optional per-GPU memory quota for this user (inherited by users",
+            "# without their own gpu_memory). Units G or M, using GPU ID as index;",
+            "# format follows CUDA_MPS_PINNED_DEVICE_MEM_LIMIT, e.g.:",
+            '# gpu_memory = "0=8G,1=12G"',
+        ]
     for name, values in users.items():
         if name == "root":
             continue
@@ -1056,6 +1279,31 @@ def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
             lines.append(f"max_wall_time = {values['max_wall_time']}")
         if "credential" in values:
             lines.append(f"credential = {values['credential']}")
+        if "gpu_memory" in values:
+            lines.append(f"gpu_memory = {quote_config_string(values['gpu_memory'])}")
+    gpu_ids = []
+    if gpu is not None and gpu.available:
+        gpu_ids = [str(dev.index) for dev in gpu.devices]
+    lines += [
+        "",
+        "# ---- GPU scheduling (optional) --------------------------------------------",
+        "# [GPU.config] is optional. GPU_ID is a comma-separated list of LocalTasker",
+        "# GPU IDs; omit it to auto-detect all available NVIDIA GPUs. Quotes are",
+        "# optional. GPU_MEMORY_POLICY is increase (allow overage and charge it) or",
+        "# kill (terminate the job). GPU_MONITOR_INTERVAL is seconds between memory",
+        "# samples (default: 5).",
+        "[GPU.config]",
+    ]
+    if gpu_ids:
+        lines.append(f'GPU_ID = "{",".join(gpu_ids)}"')
+    elif gpu is not None and not gpu.available:
+        lines.append(f"# GPU_ID omitted: no NVIDIA GPU detected ({gpu.reason})")
+    else:
+        lines.append('# GPU_ID = "0"')
+    lines += [
+        "GPU_MEMORY_POLICY = increase",
+        "GPU_MONITOR_INTERVAL = 5",
+    ]
     lines += [
         "",
         '# [pidclean.mpi] (optional) is the MPI PID Cleaner. It scans processes',
@@ -1262,7 +1510,9 @@ def generate_topology(mode: str, strategy: str, include_ht: bool,
 def print_report(cpu: Detected, cg: Detected, tc: Detected,
                  cfg: Detected | None, cfg_error: str | None,
                  proposal: str, notes: list[str],
-                 topo: Detected | None = None) -> None:
+                 topo: Detected | None = None,
+                 gpu: Detected | None = None,
+                 gpu_enabled: bool | None = None) -> None:
     heading("Environment")
     print(f"  CPU topology   {cpu.logical} logical CPUs, {cpu.physical} physical "
           f"cores, {cpu.numa_nodes} NUMA node(s), "
@@ -1296,6 +1546,26 @@ def print_report(cpu: Detected, cg: Detected, tc: Detected,
           + ("" if tc.sqlite_ok else f"  {style(tc.sqlite_msg, RED)}"))
     print(f"  hwloc          lstopo {'yes' if tc.lstopo else 'no'}, "
           f"hwloc-calc {'yes' if tc.hwloc_calc else 'no'}")
+    if gpu is not None:
+        if gpu.available:
+            print(f"  GPU            available — {len(gpu.devices)} NVIDIA "
+                  f"device(s) via {gpu.tool}")
+            for dev in gpu.devices:
+                print(f"                 GPU {dev.index}: {dev.name}, "
+                      f"{dev.memory_total} MiB total")
+        else:
+            print(f"  GPU            {style('unavailable', YELLOW)} — "
+                  f"{gpu.reason}")
+        if gpu_enabled is not None:
+            if gpu_enabled and gpu.available:
+                origin = "enabled"
+            elif gpu_enabled:
+                origin = "enabled (forced, no GPU detected)"
+            elif gpu.available:
+                origin = "disabled"
+            else:
+                origin = "disabled, CPU-only build"
+            print(f"  GPU build      {origin}")
     if topo is not None:
         if topo.ok:
             strategies = ", ".join(
@@ -1519,6 +1789,9 @@ def confirm_users(prompter: Prompter, proposal: dict[str, dict[str, str]],
     # preserve an operator-provided value untouched.
     if "credential" in root_proposal:
         users["root"]["credential"] = root_proposal["credential"]
+    # Per-user GPU memory quota is likewise preserved verbatim (quotes and all).
+    if "gpu_memory" in root_proposal:
+        users["root"]["gpu_memory"] = root_proposal["gpu_memory"]
 
     if existing:
         extra = [n for n in existing if n != "root"]
@@ -1534,6 +1807,8 @@ def confirm_users(prompter: Prompter, proposal: dict[str, dict[str, str]],
             users[name]["max_wall_time"] = current["max_wall_time"]
         if "credential" in current:
             users[name]["credential"] = current["credential"]
+        if "gpu_memory" in current:
+            users[name]["gpu_memory"] = current["gpu_memory"]
 
     if prompter.interactive and prompter.ask_yes_no(
             "Add another user section?", False):
@@ -1642,6 +1917,14 @@ def parse_args() -> argparse.Namespace:
                            action="store_false",
                            help="compile out the MPI PID Cleaner")
     parser.set_defaults(pid_cleaner=None)
+    gpu_group = parser.add_mutually_exclusive_group()
+    gpu_group.add_argument("--gpu", dest="gpu", action="store_true", default=None,
+                           help="force GPU support on (default: auto-detect "
+                                "NVIDIA GPUs)")
+    gpu_group.add_argument("--no-gpu", dest="gpu", action="store_false",
+                           help="build the CPU-only variant even if a GPU is "
+                                "detected")
+    parser.set_defaults(gpu=None)
     parser.add_argument("--config", type=Path, default=CONFIG_INI,
                         help="config.ini to read/write (default: ./config.ini)")
     parser.add_argument("--build-config", type=Path, default=BUILD_CONFIG,
@@ -1675,6 +1958,7 @@ def main() -> int:
         return 1
     cg = detect_cgroups()
     tc = detect_toolchain()
+    gpu = detect_gpu()
 
     if not tc.gnu11_ok:
         bad(f"no usable C compiler ({tc.cc}: {tc.gnu11_msg})")
@@ -1719,7 +2003,11 @@ def main() -> int:
     topo_ht = probe_topology(include_ht=True) if (want_ht and cpu.smt) else None
 
     # ---- propose --------------------------------------------------------
-    proposal, notes = propose_mode(cpu, cg, tc, topo)
+    # GPU support is orthogonal to the build mode: auto-enable it when an
+    # NVIDIA GPU is detected, unless --no-gpu or --gpu overrides the choice.
+    gpu_enabled = bool(args.gpu is True or (args.gpu is None and gpu.available))
+    proposal, notes = propose_mode(cpu, cg, tc, topo, gpu=gpu,
+                                   gpu_choice=args.gpu)
     if args.mode:
         state = describe_mode(args.mode, cpu, cg, tc, topo)
         if not state.runnable:
@@ -1727,7 +2015,10 @@ def main() -> int:
             return 1
         proposal = args.mode
 
-    print_report(cpu, cg, tc, cfg, cfg_error, proposal, notes, topo)
+    print_report(cpu, cg, tc, cfg, cfg_error, proposal, notes, topo,
+                 gpu=gpu, gpu_enabled=gpu_enabled)
+    if args.gpu is True and not gpu.available:
+        warn(f"--gpu forced on, but no NVIDIA GPU detected: {gpu.reason}")
 
     prompter = Prompter(assume_yes=args.yes)
 
@@ -1766,9 +2057,11 @@ def main() -> int:
     heading("Writing")
     wrote_build = write_build_config(mode, cpu, cg, tc, args.build_config,
                                      args.dry_run, topology,
-                                     pid_cleaner=pid_cleaner)
+                                     pid_cleaner=pid_cleaner,
+                                     gpu=gpu, gpu_enabled=gpu_enabled)
     if wrote_build:
         ok(f"{args.build_config.name} updated ({mode}; "
+           f"GPU {'on' if gpu_enabled else 'off'}; "
            f"PID cleaner {'on' if pid_cleaner else 'off'})")
 
     must_write_config = (
@@ -1788,7 +2081,8 @@ def main() -> int:
             else:
                 info(f"{args.config.name} already up to date")
         else:
-            new_ini = render_config_ini(glob, users, cpu)
+            new_ini = render_config_ini(glob, users, cpu,
+                                        gpu=gpu, gpu_enabled=gpu_enabled)
             write_config_ini(args.config, new_ini, args.dry_run)
             ok(f"{args.config.name} created")
     else:
@@ -1800,14 +2094,15 @@ def main() -> int:
 
     if args.dry_run:
         heading("Summary")
-        info(f"mode {mode}; PID cleaner "
-             f"{'enabled' if pid_cleaner else 'disabled'}; dry run, so nothing "
-             "was written or built")
+        info(f"mode {mode}; GPU {'enabled' if gpu_enabled else 'disabled'}; "
+             f"PID cleaner {'enabled' if pid_cleaner else 'disabled'}; dry run, "
+             "so nothing was written or built")
         return 0
 
     if args.no_make:
         heading("Next")
-        info("run `make` to build with the confirmed defaults")
+        info(f"run `make` to build with the confirmed defaults "
+             f"(GPU {'on' if gpu_enabled else 'off'})")
         return 0
 
     return run_make(args.jobs, args.dry_run, clean=not args.no_clean,

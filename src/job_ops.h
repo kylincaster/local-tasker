@@ -11,7 +11,7 @@
 #include "msg.h"
 
 void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid,
-            const struct WorkTreeAuth *auth);
+            const struct WorkTreeAuth *auth, int gpu_detail);
 void s_list_all(int s, enum ListFormat listFormat,
                 const struct WorkTreeAuth *auth);
 void s_swap_jobs(int s, int jobid1, int jobid2, struct User *user,

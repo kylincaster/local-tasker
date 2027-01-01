@@ -20,6 +20,13 @@
 #ifndef LT_BIND_VARIANT
 #define LT_BIND_VARIANT off
 #endif
+#ifndef LT_GPU_VARIANT
+#ifdef LT_GPU
+#define LT_GPU_VARIANT on
+#else
+#define LT_GPU_VARIANT off
+#endif
+#endif
 
 /* DEBUG builds are a non-root test channel for automated (AI) testing. They are
  * not a release: no cgroups, no root requirement, and their own binaries /

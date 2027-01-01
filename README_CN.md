@@ -15,6 +15,7 @@ LocalTasker 源自 Task Spooler 这一系的任务排队工具，但早已不是
 - **可观测性**——`-l` / `-A`、`-i`、`-s`、`-M json|tab|default`、`-t`、`-c`、`-o`、`--find-by-pid`。
 - **带状态通知的等待**——`--wait-time` 在提交或等待已有任务时有界等待，服务端通过 Unix socket 推送状态变化（不轮询），任务结束或超时后返回与 `-i` 相同的详细信息；超时不会取消或杀死任务。
 - **资源监测**——`-i` 显示整个任务的 CPU user/system/total、CPU 效率（MPI 多核可超过 100%），以及采样得到的 RSS 平均/峰值/当前值。CPU 数据来自任务 cgroup，覆盖所有 rank/子进程/线程；RSS 以可配置的低频轮询采集；VIRT 为主 PID 的虚拟内存大小。
+- **GPU 调度与隔离**——独立 GPU 构建（`GPU=1`，`./make.py` 自动探测）、`-g/--gpu` 多卡显存申请、按用户 GPU 显存配额、统一共享 MPS 服务、异步显存监控与 `increase`/`kill` 超额策略、`--gpu-detail` 状态展示，以及 cgroup 设备访问隔离（纯 CPU 任务无法访问 GPU，GPU 任务只能访问分配到的卡）。详见 [`docs/gpu.md`](docs/gpu.md)。
 - **自动化**——带占位符的 `--on-finish` 回调、`--n-retry`、卡死任务健康检查、服务端环境变量标记。
 - **运维简单**——服务端配置全在 `config.ini`，`./make.py` 负责探测主机，`--daemon` / `--start-service` / `--only-daemon`，以及单实例保护。
 
@@ -30,6 +31,7 @@ LocalTasker 源自 Task Spooler 这一系的任务排队工具，但早已不是
 | 墙上时间管理 | `--wtime`、`--add-wtime`、`--requeue` | 超时任务被暂停、挪到队尾，并进入冷却期 |
 | 定时执行 | `--at` | 支持 `+5m`、`14:00` 或 ISO 风格时间戳 |
 | CPU / NUMA 绑定 | `LT_CPU_BIND=1`、`--no-bind`、`--no-bind-defrag` | 拓扑感知分配、cpuset、保持 NUMA 亲和性的碎片整理 |
+| GPU 调度与配额 | `GPU=1`、`-g/--gpu`、`--gpu-detail` | 多卡显存申请、用户 GPU 配额、统一 MPS、异步监控、cgroup 设备访问隔离（详见 `docs/gpu.md`） |
 | PID 反查 | `--find-by-pid` | 查出某个 PID（含其子进程）属于哪个任务 |
 | 丰富的任务回调 | `--on-finish`、`LT_ONFINISH` | 占位符覆盖退出码、各项耗时、标签、槽位、输出路径 |
 | 任务健康检查 | 自动执行 | 卡住的 RUNNING 任务转为 `ABNORMAL` 并释放槽位 |
@@ -43,7 +45,7 @@ LocalTasker 源自 Task Spooler 这一系的任务排队工具，但早已不是
 | 严格的槽位申请 | `-N`（最小为 1） | 客户端在联系服务端前就拒绝 `-N 0` |
 | 带实时状态的限时等待 | `--wait-time` | 提交或等待已有任务，通过 socket 状态通知等待到超时，并输出完整 `-i` 信息；超时后任务继续运行 |
 
-从 Task Spooler 继承且仍在的参数：`-l`、`-t`、`-c`、`-p`、`-o`、`-i`、`-s`、`-r`、`-w`、`-k`、`-T`、`-u`、`-U`、`-S`、`-C`、`-K`、`-D`、`-W`、`-L`、`-N`、`-d`、`-B`、`-n`、`-z`、`-O`、`-f`、`-M`、`-a`、`-F`、`-R`、`-q`。上游独有的 GPU 自动分配（`-G`、`-g`、`TS_VISIBLE_DEVICES`）和邮件通知（`-m`、`TS_MAILTO`）不属于 LocalTasker。
+从 Task Spooler 继承且仍在的参数：`-l`、`-t`、`-c`、`-p`、`-o`、`-i`、`-s`、`-r`、`-w`、`-k`、`-T`、`-u`、`-U`、`-S`、`-C`、`-K`、`-D`、`-W`、`-L`、`-N`、`-d`、`-B`、`-n`、`-z`、`-O`、`-f`、`-M`、`-a`、`-F`、`-R`、`-q`。上游的 GPU 参数（`-G`、`TS_VISIBLE_DEVICES`）和邮件通知（`-m`、`TS_MAILTO`）不属于 LocalTasker；这里的 `-g/--gpu` 是 LocalTasker 新增的多卡显存申请接口，详见 `docs/gpu.md`。
 
 ## 快速开始
 
@@ -130,15 +132,17 @@ make CGROUP_V2=1                # cgroups v2 后端
 make CGROUP_V2=0                # 强制 cgroups v1
 make LT_CPU_BIND=1              # CPU 绑定（需要 hwloc 生成的 topology.h）
 make PID_CLEANER=1              # 同时编译 MPI PID Cleaner
-make CGROUP_V2=1 LT_CPU_BIND=1  # 组合
+make GPU=1                      # 启用 GPU 支持（./make.py 会自动识别）
+make GPU=0                      # 强制纯 CPU 构建
+make CGROUP_V2=1 LT_CPU_BIND=1 GPU=1  # 组合
 make clean                      # 清理对象文件和所有二进制
 ./install_make                  # 装到 /usr/local（需要 root）
 ```
 
-这些开关（DEBUG / CGROUP_V2 / LT_CPU_BIND / PID_CLEANER）都是布尔值：`1/true/yes/on` 开启，`0/false/no/off` 关闭。所有变体都链接成同名二进制，所以编译完要确认产物：
+这些开关（DEBUG / CGROUP_V2 / LT_CPU_BIND / PID_CLEANER / GPU）都是布尔值：`1/true/yes/on` 开启，`0/false/no/off` 关闭。`./make.py` 会通过 `nvidia-smi` 自动检测 NVIDIA GPU，检测到就记录 `LT_DEFAULT_GPU := 1`（没有则自动使用 CPU 版本）；可用 `--gpu` / `--no-gpu` 覆盖。所有变体都链接成同名二进制，所以编译完要确认产物：
 
 ```bash
-./local-tasker -V    # 例如 "Build: cgroups v1, cpu-bind off, release"
+./local-tasker -V    # 例如 "Build: cgroups v2, cpu-bind off, gpu on, release"
 ```
 
 `make install` 会把两个二进制装进 `$(PREFIX)/bin`，手册页 `local-tasker.1` 装进 `$(PREFIX)/share/man/man1`。仓库附带 systemd 单元 `local-tasker.service`，运行的是 `local-taskerhub --daemon`。
@@ -167,6 +171,12 @@ max_wall_time = 604800
 
 [user:john]                      # 只有列出的用户才能连接
 slots = 4                        # max_wall_time 继承自 [user:root]
+gpu_memory = "0=8G,1=12G"        # 可选：每张 GPU 的显存配额（G/M，从 root 继承）
+
+[GPU.config]                     # 可选 GPU 调度配置
+GPU_ID = "0,1"                   # 省略时自动识别全部可用 NVIDIA GPU
+GPU_MEMORY_POLICY = increase     # 超额策略：increase | kill
+GPU_MONITOR_INTERVAL = 5         # 显存监控采样间隔（秒）
 
 [pidclean.mpi]                   # 可选的 MPI PID Cleaner
 select = "mpiexec|mpirun"        # 按进程名匹配的 pgrep 正则
@@ -185,6 +195,11 @@ path =                           # 可执行文件白名单；为空则完全不
 > 覆盖 PID 归属与清理、CPU 配额、cpuset 绑定、PID 获取、暂停/恢复以及崩溃重启
 > 恢复）覆盖验证。运行 root 测试前请停止生产 hub。debug 构建没有 cgroup，
 > 因此会禁用该清理线程。
+
+GPU 功能有独立的 root 测试 `sudo ./tools/gpu-root-selftest.sh`，覆盖私有 GPU
+构建、真实 CUDA 驱动探针 `tools/gpu_probe.c`、cgroup 设备访问隔离、多卡申请、
+暂停保留配额、SQLite 崩溃恢复，以及驱动返回数值显存时的超额策略。配置、调度
+规则、cgroup v2/v1 隔离和 WSL 限制详见 `docs/gpu.md`。
 
 规则在启动时强制执行：
 

@@ -95,8 +95,13 @@ void c_new_job() {
   m.u.newjob.start_time = command_line.start_time;
   m.u.newjob.wall_time = command_line.wall_time;
   m.u.newjob.schedule_time = command_line.schedule_time;
+#ifdef LT_GPU
+  if (command_line.gpu_spec != NULL && command_line.gpu_spec[0] != '\0')
+    m.u.newjob.gpu_spec_size = strlen(command_line.gpu_spec) + 1;
+  else
+    m.u.newjob.gpu_spec_size = 0;
+#endif
 
-  
   /* Send the message */
   send_msg(server_socket, &m);
 
@@ -116,6 +121,13 @@ void c_new_job() {
 
   /* Send the environment */
   send_bytes(server_socket, myenv, m.u.newjob.env_size);
+
+#ifdef LT_GPU
+  /* Send the GPU request string (after the environment) */
+  if (m.u.newjob.gpu_spec_size > 0)
+    send_bytes(server_socket, command_line.gpu_spec,
+               m.u.newjob.gpu_spec_size);
+#endif
 
   // free(new_command);
   free(myenv);
@@ -367,6 +379,9 @@ void c_list_jobs() {
   m.type = LIST;
   m.u.list.list_format = command_line.list_format;
   m.u.list.term_width = term_width;
+#ifdef LT_GPU
+  m.u.list.gpu_detail = command_line.gpu_detail;
+#endif
   m.jobid = command_line.jobid;
   fill_auth(&m); /* only an explicit --work-tree filters the list */
   send_msg(server_socket, &m);
@@ -378,6 +393,9 @@ void c_list_jobs_all() {
   m.type = LIST_ALL;
   m.u.list.list_format = command_line.list_format;
   m.u.list.term_width = term_width;
+#ifdef LT_GPU
+  m.u.list.gpu_detail = command_line.gpu_detail;
+#endif
   fill_auth(&m);
   // m.u.list.plain_list = command_line.plain_list;
   send_msg(server_socket, &m);

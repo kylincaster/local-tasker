@@ -18,6 +18,7 @@
 #include "cgroups.h"
 #include "error.h"
 #include "config.h"
+#include "gpu.h"
 
 /* return 0 for running and 1 for sleep and -1 for error */
 int is_sleep(const struct Job* p) {
@@ -99,10 +100,25 @@ char *joblist_headers() {
              user_locker->name, r.value, r.unit);
   }
 
-  line = malloc(320);
-  snprintf(line, 320,
-           "[%s]\n%-5s %-9s %-6s %-7s %-10s %7s  %-20s  Log [run=%i/%i %.2f%%] %s\n",
-           config_global()->service_name,
+  const char *gpu_suffix = "";
+#ifdef LT_GPU
+  char gpu_status[GPU_MAX_DEVICES * 8 + 32];
+  char gpu_buf[GPU_MAX_DEVICES * 8 + 32];
+  if (gpu_format_status(gpu_status, sizeof(gpu_status))) {
+    snprintf(gpu_buf, sizeof(gpu_buf), " %s", gpu_status);
+    gpu_suffix = gpu_buf;
+  }
+#endif
+
+  const char *service_name = config_global()->service_name;
+  size_t line_size = 512 + strlen(service_name) + strlen(extra)
+                     + strlen(gpu_suffix);
+  line = malloc(line_size);
+  if (line == NULL)
+    error("Malloc for joblist_headers failed.\n");
+  snprintf(line, line_size,
+           "[%s]%s\n%-5s %-9s %-6s %-7s %-10s %7s  %-20s  Log [run=%i/%i %.2f%%] %s\n",
+           service_name, gpu_suffix,
            "ID", "State", "Proc.", "User", "Label", "Time", "Command",
            busy_slots, max_slots,
            max_slots > 0 ? 100.0 * busy_slots / max_slots : 0.0, extra);

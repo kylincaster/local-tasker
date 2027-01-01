@@ -51,6 +51,11 @@ LT_RSS_INTERVAL = 5
 [user:root]
 slots = 10
 max_wall_time = 604800
+# Optional per-GPU memory quota for this user. It is inherited by users that
+# omit gpu_memory. GPU ID is the index, units are G (GiB) or M (MiB), and the
+# format matches CUDA_MPS_PINNED_DEVICE_MEM_LIMIT. Omit the key to allow the
+# full physical memory of each device.
+# gpu_memory = "0=8G,1=12G"
 
 
 # Per-user limits. Anything omitted here is inherited from [user:root].
@@ -68,6 +73,18 @@ max_wall_time = 324800
 
 [user:test1]
 slots = 10
+
+
+# ---- GPU scheduling (optional) ---------------------------------------------
+# [GPU.config] is optional. GPU_ID is a comma-separated list of LocalTasker GPU
+# IDs; omit it to auto-detect all available NVIDIA GPUs. Quotes are optional.
+[GPU.config]
+# GPU_ID optional; omit to auto-detect all NVIDIA GPUs. Quotes optional.
+GPU_ID = "0"
+# Over-memory policy: increase | kill
+GPU_MEMORY_POLICY = increase
+# Monitoring interval in seconds (default 5)
+GPU_MONITOR_INTERVAL = 5
 
 
 # ---- MPI PID Cleaner (optional) --------------------------------------------

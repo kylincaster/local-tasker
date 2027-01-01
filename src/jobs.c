@@ -38,6 +38,9 @@
 #ifdef LT_CPU_BIND
 #include "cpu_bind.h"
 #endif
+#ifdef LT_GPU
+#include "gpu.h"
+#endif
 
 /* The list will access them */
 int busy_slots = 0;
@@ -108,8 +111,41 @@ void s_set_jobids(int i) {
     set_jobids_DB(i);
 }
 
+#ifdef LT_GPU
+/* Persist the GPU state of a job (state/assignment/usage) into the separate
+ * GpuJobs table. Safe for CPU jobs (p->gpu == NULL): it does nothing. */
+static void s_gpu_sync(struct Job *p) {
+    if (p != NULL && p->gpu != NULL)
+        gpu_db_upsert(p);
+}
+
+/* Return 1 when p carries a GPU request/assignment. */
+static int s_job_is_gpu(const struct Job *p) {
+    return p != NULL && p->gpu != NULL && p->gpu->is_gpu;
+}
+
+/* Send a user-facing rejection line: always starts with "Error: " and ends
+ * with a newline, without doubling a prefix the reason may already carry. */
+static void send_gpu_error(int s, const char *reason) {
+    const char *msg = (reason != NULL && reason[0] != '\0')
+                          ? reason
+                          : "invalid GPU request";
+    size_t len = strlen(msg);
+    int has_nl = (len > 0 && msg[len - 1] == '\n');
+    if (strncmp(msg, "Error:", 6) == 0)
+        snprintf(buff, sizeof(buff), "%s%s", msg, has_nl ? "" : "\n");
+    else
+        snprintf(buff, sizeof(buff), "Error: %s%s", msg, has_nl ? "" : "\n");
+    send_list_line(s, buff);
+}
+#endif
+
 void destroy_job(struct Job *p) {
     if (p != NULL) {
+#ifdef LT_GPU
+        if (p->gpu != NULL)
+            gpu_job_free(p);
+#endif
         free(p->notify_errorlevel_to);
         free(p->command);
         free(p->work_dir);
@@ -197,6 +233,12 @@ int config_running(struct Job *p) {
         }
     }
 #endif
+#ifdef LT_GPU
+    /* GPU allocation/accounting survives PAUSE; a QUEUED GPU job was already
+     * allocated by next_run_job() before s_mark_job_running(). Only persist
+     * the state transition here, never allocate/release GPU accounting. */
+    s_gpu_sync(p);
+#endif
     check_notify_list(p->jobid);
     return 0;
 }
@@ -236,6 +278,12 @@ void s_relegate_job(struct Job *p) {
      * A job that was already PAUSE is already counted: don't double-add. */
     if (was_running && p->user != NULL)
         p->user->queue++;
+#ifdef LT_GPU
+    /* GPU jobs normally never reach here (automatic requeue is disabled and
+     * manual requeue is rejected); if they do, pausing must keep the GPU
+     * reservation, only sync the new PAUSE state. */
+    s_gpu_sync(p);
+#endif
     check_notify_list(p->jobid);
 }
 
@@ -270,6 +318,12 @@ int normalize_num_slots(int requested) {
 
 static int check_timeout(struct Job *p) {
     // printf("check job %d\n", p->jobid);
+#ifdef LT_GPU
+    /* GPU jobs do not take part in automatic pause/requeue and ignore the
+     * default wall-time cap. Manual pause/resume still works. */
+    if (s_job_is_gpu(p))
+        return 0;
+#endif
     if (p->pid == 0) {
         return 0;
     }
@@ -401,6 +455,13 @@ void s_check_running_health(void) {
                 cpu_bind_defrag_start();
 #endif
             printf("Job[%d] -> ABNORMAL (slots freed)\n", p->jobid);
+#ifdef LT_GPU
+            /* The process may still be alive: keep its GPU reservation and
+             * only persist the new ABNORMAL state. A dead PID is reaped via
+             * job_finished(), which releases the GPU accounting. */
+            if (p->gpu != NULL)
+                gpu_db_upsert(p);
+#endif
             check_notify_list(p->jobid);
         } else {
             p->health_state = 1;  /* HEALTH_NORMAL */
@@ -752,6 +813,9 @@ void s_mark_job_running(int jobid) {
     }
     if (is_sleep(p) == 1) {
         p->state = PAUSE;
+#ifdef LT_GPU
+        s_gpu_sync(p);
+#endif
         check_notify_list(p->jobid);
         return;
     }
@@ -1237,17 +1301,100 @@ int s_newjob(int s, struct Msg *m, struct User *user) {
         free(ptr);
     }
 
+#ifdef LT_GPU
+    /* Optional trailing GPU request (-g), after the environment payload. The
+     * size is validated before reading anything; a short read discards the
+     * half-created job exactly like the other payload reads above. */
+    {
+        int gpu_spec_size = m->u.newjob.gpu_spec_size;
+        if (gpu_spec_size < 0 || gpu_spec_size > 1024) {
+            warning("s_newjob: invalid GPU spec size %i for jobid %i",
+                    gpu_spec_size, p->jobid);
+            send_list_line(s, "Error: invalid GPU request size\n");
+            discard_incomplete_newjob(p);
+            return -1;
+        }
+        if (gpu_spec_size > 0) {
+            char *spec = (char *)malloc((size_t)gpu_spec_size + 1);
+            if (spec == NULL)
+                error("Cannot allocate memory in s_newjob gpu_spec_size(%i)",
+                      gpu_spec_size);
+            res = recv_bytes(s, spec, gpu_spec_size);
+            if (res != gpu_spec_size) {
+                warning("s_newjob: short read of GPU spec for jobid %i (%i/%i)",
+                        p->jobid, res, gpu_spec_size);
+                free(spec);
+                discard_incomplete_newjob(p);
+                return -1;
+            }
+            spec[gpu_spec_size] = '\0';
+            if (p->gpu == NULL) {
+                struct GpuJob *g =
+                    (struct GpuJob *)calloc(1, sizeof(struct GpuJob));
+                char gpu_err[256] = "";
+                if (g == NULL)
+                    error("Cannot allocate GPU job state for jobid %i",
+                          p->jobid);
+                if (!gpu_parse_spec(spec, g, gpu_err, sizeof(gpu_err))) {
+                    send_gpu_error(s, gpu_err[0] ? gpu_err
+                                                 : "invalid GPU request syntax");
+                    free(g);
+                    free(spec);
+                    discard_incomplete_newjob(p);
+                    return -1;
+                }
+                if (!gpu_is_available()) {
+                    send_gpu_error(s, "GPU is not available on this server");
+                    free(g);
+                    free(spec);
+                    discard_incomplete_newjob(p);
+                    return -1;
+                }
+                if (!gpu_validate_request(g, user, gpu_err, sizeof(gpu_err))) {
+                    send_gpu_error(s, gpu_err);
+                    free(g);
+                    free(spec);
+                    discard_incomplete_newjob(p);
+                    return -1;
+                }
+                snprintf(g->spec, sizeof(g->spec), "%s", spec);
+                g->is_gpu = 1;
+                p->gpu = g;
+            }
+            free(spec);
+        }
+    }
+#endif
+
     if (p->state == WAIT) {
         p->state = QUEUED;
         p->user->queue++;
+#ifdef LT_GPU
+        s_gpu_sync(p);
+#endif
     } else if (p->state == QUEUED) {
-        if (insert_DB(p, "Jobs") != 0)
+#ifdef LT_GPU
+        /* Write the GPU row first: if the server crashes between the two
+         * writes, an orphan GpuJobs row is dropped on the next startup rather
+         * than a GPU job appearing in Jobs without its GPU request. */
+        if (p->gpu != NULL)
+            s_gpu_sync(p);
+#endif
+        int dbres = insert_DB(p, "Jobs");
+        if (dbres != 0)
             warning("Cannot persist job %i to DB (Jobs)", p->jobid);
         p->user->queue++;
     } else if (p->state == LOCKED) {
-        ;
+#ifdef LT_GPU
+        s_gpu_sync(p);
+#endif
     } else {
-        if (insert_DB(p, "Jobs") != 0)
+#ifdef LT_GPU
+        if (p->gpu != NULL)
+            s_gpu_sync(p);
+#endif
+        int dbres = insert_DB(p, "Jobs");
+        if (dbres != 0)
             warning("Cannot persist job %i to DB (Jobs)", p->jobid);
         p->user->queue++;
     }
@@ -1264,6 +1411,13 @@ void s_delete_job(int jobid) {
 
     struct Job *p = (struct Job *)vec_remove(&active_jobs, (size_t)idx);
     delete_DB(jobid, "Jobs");
+#ifdef LT_GPU
+    /* Safety net: a queued job should not be accounted, but if an abnormal
+     * path left an allocation charged, release it before destroy_job() (which
+     * also deletes the GPU DB row via gpu_job_free()). */
+    if (p != NULL && p->gpu != NULL && p->gpu->accounted)
+        gpu_job_release(p);
+#endif
     destroy_job(p);
     /* Release any --wait-time/-w waiters with "job no longer exists". */
     check_notify_list(jobid);
@@ -1284,9 +1438,78 @@ static void wake_all_held_clients(void) {
     }
 }
 
+#ifdef LT_GPU
+/* GPU priority pass: walk active_jobs in queue order and dispatch every
+ * QUEUED GPU job whose GPU request can be satisfied now and whose CPU slot /
+ * dependency / schedule / client conditions match the normal QUEUED branch.
+ * GPU allocation happens here, before s_mark_job_running()/config_running();
+ * the latter only flips state and accounts CPU slots. Returns the number of
+ * dispatched jobs. */
+static int s_dispatch_gpu_jobs(void) {
+    int dispatched = 0;
+    size_t n = vec_size(&active_jobs);
+
+    for (size_t i = 0; i < n; i++) {
+        struct Job *p = (struct Job *)vec_get(&active_jobs, i);
+        if (p == NULL || !s_job_is_gpu(p))
+            continue;
+        if (p->state != QUEUED)
+            continue;
+        if (p->user == NULL)
+            continue;
+
+        if (p->depend_on_size) {
+            int ready = 1;
+            for (int k = 0; k < p->depend_on_size; k++) {
+                if (!job_dependency_satisfied(p->depend_on[k])) {
+                    ready = 0;
+                    break;
+                }
+            }
+            if (!ready) continue;
+        }
+
+        if (p->schedule_time > 0 && get_monotonic_sec() < p->schedule_time)
+            continue;
+        if (p->client_socket <= 0) continue;
+
+        {
+            int free_slots = max_slots - busy_slots;
+            if (free_slots < p->num_slots) continue;
+        }
+        if (p->user->max_slots > 0 &&
+            p->user->max_slots - p->user->busy < p->num_slots)
+            continue;
+
+        {
+            char err[256] = "";
+            int rc = gpu_job_allocate(p, err, sizeof(err));
+            if (rc == 0)
+                continue; /* GPUs busy: a later, smaller GPU job may fit */
+            if (rc < 0) {
+                warning("Job %i: GPU allocation failed: %s", p->jobid,
+                        err[0] ? err : "internal error");
+                continue;
+            }
+        }
+
+        if (p->user->queue > 0)
+            p->user->queue--;
+        s_mark_job_running(p->jobid);
+        gpu_db_upsert(p);
+        s_send_runjob(p->client_socket, p->jobid);
+        dispatched++;
+    }
+    return dispatched;
+}
+#endif
+
 int next_run_job(void) {
     static int last_uid = 0;
     int dispatched = 0;
+#ifdef LT_GPU
+    dispatched += s_dispatch_gpu_jobs();
+#endif
 
     while (1) {
         size_t n = vec_size(&active_jobs);
@@ -1304,6 +1527,11 @@ int next_run_job(void) {
             for (size_t j = 0; j < n; j++) {
                 struct Job *p = (struct Job *)vec_get(&active_jobs, j);
                 if (p->user != USER(uid)) continue;
+#ifdef LT_GPU
+                /* GPU jobs only run through the GPU priority pass above;
+                 * never through the CPU branch (including PAUSE<0 requeue). */
+                if (s_job_is_gpu(p)) continue;
+#endif
 
                 if (p->state == QUEUED) {
                     if (p->depend_on_size) {
@@ -1458,6 +1686,14 @@ void job_finished(const struct Result *result, int jobid) {
 
     p->state = result->skipped ? SKIPPED : FINISHED;
     p->result = *result;
+#ifdef LT_GPU
+    /* Release charged device/user memory but keep the allocation/usage record
+     * for the finished job; persist the final state and max usage. */
+    if (p->gpu != NULL) {
+        gpu_job_release(p);
+        gpu_db_upsert(p);
+    }
+#endif
     last_finished_jobid = p->jobid;
     notify_errorlevel(p);
 
@@ -1485,11 +1721,32 @@ void job_finished(const struct Result *result, int jobid) {
 }
 
 
+#ifdef LT_GPU
+/* Restart recovery for a restored RUNNING/PAUSE job: re-charge device/user
+ * accounting for its persisted GPU assignment. A failure (e.g. configured
+ * device is gone) is logged but does not discard the job; with accounted==0
+ * no accounting is leaked. */
+static void s_gpu_restore_restarted_job(struct Job *j) {
+    if (j == NULL || j->gpu == NULL)
+        return;
+    j->gpu->is_gpu = 1;
+    if (j->gpu->assigned_count <= 0)
+        return;
+    if (!gpu_job_restore(j))
+        warning("Job %i: cannot restore GPU accounting on restart",
+                j->jobid);
+}
+#endif
+
 static void s_add_job(struct Job *j) {
     /* Jobs persisted by an older client may carry 0 slots; keep the in-memory
        accounting (busy_slots, free_cores(), dispatch checks) consistent with
        the minimum-one-slot rule enforced in s_newjob(). */
     j->num_slots = normalize_num_slots(j->num_slots);
+#ifdef LT_GPU
+    if (j->gpu != NULL)
+        j->gpu->is_gpu = 1;
+#endif
     if (j->state == RUNNING) {
         /* If pause_time > 0, the job was paused before restart — restore as PAUSE */
         if (j->info.pause_time > 0) {
@@ -1498,6 +1755,9 @@ static void s_add_job(struct Job *j) {
                 if (j->info.pause_time == 0)
                     j->info.pause_time = get_monotonic_sec();
                 printf("pause job %d (frozen cgroup, waiting for continue)\n", j->jobid);
+#ifdef LT_GPU
+                s_gpu_restore_restarted_job(j);
+#endif
                 j->client_socket = 0;
                 vec_push(&active_jobs, j);
                 jobids = jobids > j->jobid ? jobids : j->jobid + 1;
@@ -1507,6 +1767,9 @@ static void s_add_job(struct Job *j) {
         }
         if (j->pid > 0 && s_check_running_pid(j->pid) == 1) {
             /* Keep RUNNING — original client will reconnect via RECONNECT */
+#ifdef LT_GPU
+            s_gpu_restore_restarted_job(j);
+#endif
             j->client_socket = 0;
             vec_push(&active_jobs, j);
             jobids = jobids > j->jobid ? jobids : j->jobid + 1;
@@ -1526,6 +1789,9 @@ static void s_add_job(struct Job *j) {
         if (j->info.pause_time == 0)
             j->info.pause_time = get_monotonic_sec();
         printf("pause job %d (frozen cgroup, waiting for continue)\n", j->jobid);
+#ifdef LT_GPU
+        s_gpu_restore_restarted_job(j);
+#endif
         j->client_socket = 0;
         vec_push(&active_jobs, j);
         jobids = jobids > j->jobid ? jobids : j->jobid + 1;
@@ -1678,6 +1944,9 @@ void s_process_runjob_ok(int jobid, char *oname, int pid) {
         //  config_running(p);
         // }
         insert_or_replace_DB(p, "Jobs");
+#ifdef LT_GPU
+        s_gpu_sync(p);
+#endif
     }
 }
 
@@ -1708,6 +1977,35 @@ void s_send_runjob(int s, int jobid) {
      * The command runs in the client, so ship them with the RUNJOB and let
      * the client merge them into its own environment. */
     env = s_format_job_env(&env_len);
+#ifdef LT_GPU
+    /* Merge the GPU environment lines (CUDA_MPS_PINNED_DEVICE_MEM_LIMIT etc.)
+     * into the same "NAME=VALUE\n"... NUL-terminated payload; env_size is the
+     * total byte count including the trailing NUL. */
+    {
+        int gpu_env_len = 0;
+        char *gpu_env = gpu_job_format_env(p, &gpu_env_len);
+        if (gpu_env != NULL && gpu_env_len > 0) {
+            int base_len = (env != NULL && env_len > 0) ? env_len - 1 : 0;
+            int gpu_body = gpu_env_len - 1;
+            int total = base_len + gpu_body + 1;
+            char *merged = (char *)malloc((size_t)total);
+            if (merged != NULL) {
+                if (base_len > 0)
+                    memcpy(merged, env, (size_t)base_len);
+                memcpy(merged + base_len, gpu_env, (size_t)gpu_body);
+                merged[total - 1] = '\0';
+                free(env);
+                env = merged;
+                env_len = total;
+            } else {
+                warning("Cannot allocate the merged job environment buffer");
+            }
+            free(gpu_env);
+        } else if (gpu_env != NULL) {
+            free(gpu_env);
+        }
+    }
+#endif
     m.u.runjob.env_size = env ? env_len : 0;
 
     send_msg(s, &m);
@@ -1862,8 +2160,17 @@ int s_remove_job(int s, int *jobid, struct User *client,
             if (cpu_bind_defrag_enabled())
                 cpu_bind_defrag_start();
 #endif
+#ifdef LT_GPU
+            /* Removing a job that had started: release its GPU accounting and
+             * persist the terminal state/max usage before archiving it. */
+            if (p->gpu != NULL) {
+                gpu_job_release(p);
+                gpu_db_upsert(p);
+            }
+#endif
             new_finished_job(p);
         } else {
+            /* Never started (queued): destroy_job() deletes its GPU DB row. */
             destroy_job(p);
         }
     } else {
@@ -2011,6 +2318,11 @@ static int select_reset_jobs(struct Job **out, int max_out, int excess) {
     for (size_t i = 0; i < n && m < max_out; ++i) {
         struct Job *p = (struct Job *)vec_get(&active_jobs, i);
         if (p->state != RUNNING) continue;
+#ifdef LT_GPU
+        /* GPU jobs keep their GPU reservation on pause; they never take part
+         * in slot-limit requeue selection. */
+        if (s_job_is_gpu(p)) continue;
+#endif
         cand[m].job = p;
         cand[m].slots = normalize_num_slots(p->num_slots);
         cand[m].runtime = get_work_time_by_job(p);

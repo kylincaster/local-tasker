@@ -23,6 +23,9 @@
 #include "list.h"
 #include "cgroups.h"
 #include "notify.h"
+#ifdef LT_GPU
+#include "gpu.h"
+#endif
 
 void s_user_status_all(int s) {
   char buffer[256];
@@ -73,6 +76,10 @@ void s_refresh_users(int s) {
   /* read_user_file() only adds to / updates users_vec; it never removes a
    * user, so the live table stays a superset of the configured users. */
   read_user_file(NULL);
+#ifdef LT_GPU
+  /* Re-resolve per-user GPU memory quotas from the freshly loaded users. */
+  gpu_user_quota_load_all();
+#endif
   send_list_line(s, "refresh the list success!\n");
   s_update_slots_usage();
 }
@@ -121,6 +128,11 @@ void s_suspend_user(int s, struct User *u, struct User *actor,
       if (p->pid != 0) {
         safe_pause_job(p);
         p->state = PAUSE;
+#ifdef LT_GPU
+        /* Pausing keeps the GPU reservation; persist the PAUSE state. */
+        if (p->gpu != NULL)
+          gpu_db_upsert(p);
+#endif
         check_notify_list(p->jobid);
       } else {
         const char *label = "(...)";
@@ -206,6 +218,10 @@ static void s_lock_queue(struct Job *p) {
     p->user->queue--;
     p->state = LOCKED;
     set_state_DB(p->jobid, LOCKED);
+#ifdef LT_GPU
+    if (p->gpu != NULL)
+      gpu_db_upsert(p);
+#endif
     check_notify_list(p->jobid);
   }
 }
@@ -215,6 +231,10 @@ static void s_unlock_queue(struct Job *p) {
     p->user->queue++;
     p->state = QUEUED;
     set_state_DB(p->jobid, QUEUED);
+#ifdef LT_GPU
+    if (p->gpu != NULL)
+      gpu_db_upsert(p);
+#endif
     check_notify_list(p->jobid);
   }
 }
@@ -278,6 +298,12 @@ void s_hold_job(int s, int jobid, struct User *u,
   if (p->pid != 0 && (p->user == u || u->uid == 0)) {
     if (safe_pause_job(p) == 0) {
       p->state = PAUSE;
+#ifdef LT_GPU
+      /* Pausing a GPU job must not release its GPU reservation or user
+       * quota; only persist the new state. */
+      if (p->gpu != NULL)
+        gpu_db_upsert(p);
+#endif
       check_notify_list(p->jobid);
 #ifdef LT_DEBUG_BUILD
       /* The debug build compiles out the cgroup freezer, so the process is
@@ -344,6 +370,10 @@ void s_cont_job(int s, int jobid, struct User *u,
       snprintf(buff, 255, "job [%d] is already in RUNNING.\n", jobid);
     } else {
       cgroups_thaw_job(p);
+#ifdef LT_GPU
+      if (p->gpu != NULL)
+        gpu_db_upsert(p);
+#endif
       snprintf(buff, 255, "job [%d] is continued.\n", jobid);
     }
   } else {
@@ -357,10 +387,28 @@ void s_cont_job(int s, int jobid, struct User *u,
           printf("Cannot set Job %i as RUNNING", p->jobid);
         snprintf(buff, 255, "To rerun job [%d] successfully!\n", jobid);
       } else {
+#ifdef LT_GPU
+        /* GPU jobs do not participate in timeout-requeue waiting: keep them
+         * in PAUSE (GPU reservation retained) and let the user retry --cont
+         * once CPU slots are free. */
+        if (p->gpu != NULL && p->gpu->is_gpu) {
+          snprintf(buff, 255,
+                   "Not enough slots for GPU job [%d]; job remains paused\n",
+                   jobid);
+          send_list_line(s, buff);
+          return;
+        }
+#endif
         snprintf(buff, 255, "Not enough slots for job [%d], set as time-out wait\n", jobid);
         p->wall_time = -i64abs(p->wall_time);
         update_field_int64("Jobs", p->jobid, "wall_time", p->wall_time);
       }
+#ifdef LT_GPU
+      /* GPU allocation stays charged across PAUSE/CONT; sync state/wall_time
+       * for the GPU job (config_running may already have done so). */
+      if (p->gpu != NULL)
+        gpu_db_upsert(p);
+#endif
     } else {
       snprintf(buff, 255, "Error: cannot rerun job [%d]\n", jobid);
     }
@@ -391,6 +439,15 @@ void s_requeue_job(int s, int jobid, struct User *u,
     send_list_line(s, buff);
     return;
   }
+#ifdef LT_GPU
+  /* GPU jobs do not take part in requeue; their GPU reservation is kept for
+   * the whole lifetime of the job instead. */
+  if (p->gpu != NULL && p->gpu->is_gpu) {
+    snprintf(buff, 255, "Error: GPU jobs cannot be requeued\n");
+    send_list_line(s, buff);
+    return;
+  }
+#endif
 
   s_relegate_job(p);
 

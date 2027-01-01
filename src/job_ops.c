@@ -25,6 +25,7 @@
 #include "error.h"
 #include "server_user.h"
 #include "cgroups.h"
+#include "gpu.h"
 #ifdef LT_CPU_BIND
 #include "cpu_bind.h"
 #endif
@@ -40,6 +41,61 @@ static void send_state(int s, struct Job *p) {
   m.u.state_info.failed = job_result_failed(p);
   send_msg(s, &m);
 }
+
+#ifdef LT_GPU
+static cJSON *gpu_mb_array(const int64_t *vals, int count) {
+  cJSON *arr = cJSON_CreateArray();
+  if (arr == NULL)
+    return NULL;
+  for (int i = 0; i < count; i++) {
+    cJSON *num = cJSON_CreateNumber((double)vals[i] / (1024.0 * 1024.0));
+    if (num == NULL) {
+      cJSON_Delete(arr);
+      return NULL;
+    }
+    cJSON_AddItemToArray(arr, num);
+  }
+  return arr;
+}
+
+static int add_gpu_json_fields(struct Job *p, cJSON *job) {
+  const struct GpuJob *g = p->gpu;
+  if (g == NULL || !g->is_gpu)
+    return 1;
+  int assigned = g->assigned_count > 0;
+  int nids = assigned ? g->assigned_count : g->req_count;
+  if (nids > GPU_MAX_DEVICES)
+    nids = GPU_MAX_DEVICES;
+  const int *ids = assigned ? g->gpu_id : g->req_id;
+  cJSON *ids_arr = cJSON_CreateIntArray(ids, nids);
+  if (ids_arr == NULL)
+    return 0;
+  cJSON_AddItemToObject(job, "gpu_ids", ids_arr);
+
+  cJSON *req = gpu_mb_array(assigned ? g->assigned_req_mem : g->req_mem,
+                            nids);
+  if (req == NULL)
+    return 0;
+  cJSON_AddItemToObject(job, "gpu_req_mb", req);
+
+  int64_t zeros[GPU_MAX_DEVICES];
+  memset(zeros, 0, sizeof(zeros));
+  cJSON *alloc = gpu_mb_array(assigned ? g->alloc_mem : zeros, nids);
+  if (alloc == NULL)
+    return 0;
+  cJSON_AddItemToObject(job, "gpu_alloc_mb", alloc);
+  cJSON *mx = gpu_mb_array(assigned ? g->max_used : zeros, nids);
+  if (mx == NULL)
+    return 0;
+  cJSON_AddItemToObject(job, "gpu_max_mb", mx);
+
+  cJSON *over = cJSON_CreateBool(g->over_flag ? 1 : 0);
+  if (over == NULL)
+    return 0;
+  cJSON_AddItemToObject(job, "gpu_over", over);
+  return 1;
+}
+#endif
 
 static int add_job_to_json_array(struct Job *p, cJSON *jobs) {
   cJSON *job = cJSON_CreateObject();
@@ -126,6 +182,12 @@ static int add_job_to_json_array(struct Job *p, cJSON *jobs) {
   }
 #endif
 
+  /* GPU request/assignment/usage (only for GPU jobs) */
+#ifdef LT_GPU
+  if (!add_gpu_json_fields(p, job))
+    return 0;
+#endif
+
   /* time fields */
   time_t g_boot = p->info.boot_time;
   if (g_boot == 0)
@@ -195,7 +257,10 @@ static int add_job_to_json_array(struct Job *p, cJSON *jobs) {
 }
 
 void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid,
-            const struct WorkTreeAuth *auth) {
+            const struct WorkTreeAuth *auth, int gpu_detail) {
+#ifndef LT_GPU
+  (void)gpu_detail;
+#endif
   s_update_slots_usage();
 
   size_t an = vec_size(&active_jobs);
@@ -212,6 +277,16 @@ void s_list(int s, struct User *user, enum ListFormat listFormat, int jobid,
     buffer = joblist_headers();
     send_list_line(s, buffer);
     free(buffer);
+
+#ifdef LT_GPU
+    if (gpu_detail) {
+      char *detail = gpu_format_detail();
+      if (detail != NULL) {
+        send_list_line(s, detail);
+        free(detail);
+      }
+    }
+#endif
 
     for (size_t i = 0; i < an; i++) {
       struct Job *p = (struct Job *)vec_get(&active_jobs, i);
@@ -423,6 +498,15 @@ void s_job_info(int s, int jobid) {
   }
 #else
   fd_nprintf(s, 100, "Slots: %-3d\n", p->num_slots);
+#endif
+#ifdef LT_GPU
+  if (p->gpu != NULL && p->gpu->is_gpu) {
+    char *gpu_info = gpu_format_job_info(p);
+    if (gpu_info != NULL) {
+      fd_nprintf(s, (int)strlen(gpu_info) + 1, "%s", gpu_info);
+      free(gpu_info);
+    }
+  }
 #endif
   if (p->output_filename != NULL) {
     fd_nprintf(s, strlen(p->output_filename) + 30, "Ouput: %s\n", p->output_filename);

@@ -13,6 +13,7 @@
 #include <time.h>
 #include "vec.h"
 #include "worktree.h"
+#include "gpu.h"
 
 struct Msg;
 
@@ -111,6 +112,9 @@ struct Job {
   int health_state;
 #ifdef LT_CPU_BIND
   void *cpu_alloc;              /* struct CpuAlloc * 由 cpu_bind 管理 */
+#endif
+#ifdef LT_GPU
+  struct GpuJob *gpu;           /* GPU request/assignment/usage, NULL for CPU jobs */
 #endif
 };
 

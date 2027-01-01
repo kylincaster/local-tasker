@@ -11,6 +11,8 @@
 #include <sys/types.h>
 #include "vec.h"
 #include "worktree.h"
+#include "config.h"
+#include "gpu.h"
 
 #define USER_NAME_WIDTH 256
 #define USER_MAX 100
@@ -31,6 +33,13 @@ struct User {
      * or the auto-generated "user:<name>" fallback from
      * work_tree_user_defaults(). */
     char credential[LT_CREDENTIAL_MAX];
+#ifdef LT_GPU
+    /* Raw gpu_memory quota string inherited/configured for this user. */
+    char gpu_memory[CONFIG_GPU_MEM_MAX];
+    int has_gpu_memory;
+    int64_t gpu_quota[GPU_MAX_DEVICES]; /* resolved limit bytes, -1 = total */
+    int64_t gpu_used[GPU_MAX_DEVICES];  /* charged bytes per GPU ID */
+#endif
 };
 
 extern vec_t users_vec;

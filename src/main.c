@@ -30,7 +30,8 @@ static void init_version() {
   sprintf(version,
           "LocalTasker %s - a multi-user job scheduler like slurm.\n"
           "Build: cgroups " LT_MAKE_STR(LT_CG_VARIANT)
-          ", cpu-bind " LT_MAKE_STR(LT_BIND_VARIANT) ", " LT_BUILD_KIND "\n"
+          ", cpu-bind " LT_MAKE_STR(LT_BIND_VARIANT)
+          ", gpu " LT_MAKE_STR(LT_GPU_VARIANT) ", " LT_BUILD_KIND "\n"
           "Copyright (C) 2007-%d  Kylin JIANG - Duc Nguyen - Lluis Batlle i "
           "Rossell\n",
           lt_version, 2026);

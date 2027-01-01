@@ -107,6 +107,13 @@ void read_user_file(const char *path) {
     rooth->max_wall_time = rl->max_wall_time;
     snprintf(rooth->credential, sizeof(rooth->credential), "%s",
              rl->credential);
+#ifdef LT_GPU
+    rooth->gpu_memory[0] = '\0';
+    rooth->has_gpu_memory = rl->has_gpu_memory;
+    if (rl->has_gpu_memory)
+      snprintf(rooth->gpu_memory, sizeof(rooth->gpu_memory), "%s",
+               rl->gpu_memory);
+#endif
     work_tree_user_defaults(rooth);
   }
 
@@ -138,6 +145,13 @@ void read_user_file(const char *path) {
     u->max_slots = lim->slots;
     u->max_wall_time = lim->max_wall_time;
     snprintf(u->credential, sizeof(u->credential), "%s", lim->credential);
+#ifdef LT_GPU
+    u->gpu_memory[0] = '\0';
+    u->has_gpu_memory = lim->has_gpu_memory;
+    if (lim->has_gpu_memory)
+      snprintf(u->gpu_memory, sizeof(u->gpu_memory), "%s",
+               lim->gpu_memory);
+#endif
     work_tree_user_defaults(u);
   }
 }

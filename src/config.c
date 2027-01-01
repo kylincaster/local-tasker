@@ -40,6 +40,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -53,6 +54,7 @@
 
 static struct LtGlobalConfig g;
 static struct LtPidCleanConfig pc;
+static struct LtGpuConfig gc;
 static struct UserLimit root_limit;
 static struct UserLimit *user_limits;
 static int user_limit_count;
@@ -402,6 +404,211 @@ static void set_global(const char *key, const char *val, int lineno,
   }
 }
 
+/* ---- [GPU.config] keys ------------------------------------------------- */
+
+/* Syntax of one AMOUNT token in a gpu_memory quota string: a positive integer
+ * or decimal with an optional case-insensitive G/M suffix (no suffix = bytes).
+ * Reject zero, sign prefixes, exponents and trailing garbage. */
+static int gpu_amount_syntax_valid(const char *s, size_t len) {
+  size_t i = 0;
+  int int_digits = 0;
+  int nonzero = 0;
+
+  while (i < len && isdigit((unsigned char)s[i])) {
+    if (s[i] != '0') nonzero = 1;
+    int_digits++;
+    i++;
+  }
+  if (int_digits == 0) return 0;
+  if (i < len && s[i] == '.') {
+    size_t frac_digits = 0;
+    i++;
+    while (i < len && isdigit((unsigned char)s[i])) {
+      if (s[i] != '0') nonzero = 1;
+      frac_digits++;
+      i++;
+    }
+    if (frac_digits == 0) return 0;
+  }
+  if (i < len) {
+    char c = s[i];
+    if (c != 'G' && c != 'g' && c != 'M' && c != 'm') return 0;
+    i++;
+  }
+  if (i != len) return 0;
+  return nonzero; /* amounts must be strictly positive */
+}
+
+/* Validate a gpu_memory quota string of the form
+ *   ID=AMOUNT[,ID=AMOUNT...]      e.g. "0=8G,1=12G,2=4G"
+ * IDs must be unique and in 0..GPU_MAX_DEVICES-1. An empty string is accepted
+ * by the caller as "unset"; syntactically this helper also treats it as valid
+ * (no entries), while whitespace-only / empty entries are rejected except for
+ * the completely empty string handled here explicitly. */
+int config_gpu_memory_syntax_valid(const char *value) {
+  const char *p;
+  int seen_ids[GPU_MAX_DEVICES] = {0};
+
+  if (value == NULL) return 0;
+  if (*value == '\0') return 1;
+
+  p = value;
+  for (;;) {
+    const char *comma = strchr(p, ',');
+    const char *end = comma ? comma : p + strlen(p);
+    const char *tok_start = p;
+    const char *tok_end = end;
+    const char *eq;
+    const char *idp, *idend;
+    const char *amp;
+    size_t amp_len;
+    int id = 0;
+
+    while (tok_start < tok_end && isspace((unsigned char)*tok_start))
+      tok_start++;
+    while (tok_end > tok_start && isspace((unsigned char)tok_end[-1]))
+      tok_end--;
+    if (tok_start == tok_end) return 0; /* empty entry / trailing comma */
+
+    eq = memchr(tok_start, '=', (size_t)(tok_end - tok_start));
+    if (eq == NULL) return 0;
+    if (memchr(eq + 1, '=', (size_t)(tok_end - (eq + 1))) != NULL) return 0;
+
+    idp = tok_start;
+    idend = eq;
+    while (idp < idend && isspace((unsigned char)*idp)) idp++;
+    while (idend > idp && isspace((unsigned char)idend[-1])) idend--;
+    if (idp == idend) return 0;
+    for (const char *q = idp; q < idend; q++) {
+      if (!isdigit((unsigned char)*q)) return 0;
+      id = id * 10 + (*q - '0');
+      if (id >= GPU_MAX_DEVICES) return 0; /* guards overflow too */
+    }
+    if (seen_ids[id]) return 0;
+    seen_ids[id] = 1;
+
+    amp = eq + 1;
+    while (amp < tok_end && isspace((unsigned char)*amp)) amp++;
+    amp_len = (size_t)(tok_end - amp);
+    if (amp_len == 0 || !gpu_amount_syntax_valid(amp, amp_len)) return 0;
+
+    if (comma == NULL) break;
+    p = comma + 1;
+  }
+  return 1;
+}
+
+static void set_gpu_key(const char *key, const char *val, int lineno,
+                        const char *path) {
+  char tmp[1024];
+  char *s;
+  long long v;
+
+  if (strcmp(key, "GPU_ID") == 0) {
+    char canon[CONFIG_GPU_ID_MAX];
+    size_t clen = 0;
+    const char *p;
+    int seen_ids[GPU_MAX_DEVICES] = {0};
+
+    snprintf(tmp, sizeof(tmp), "%s", val);
+    s = trim(unquote_value(tmp));
+    if (*s == '\0') {
+      gc.gpu_id_list[0] = '\0';
+      gc.has_gpu_id_list = 0;
+      return;
+    }
+
+    p = s;
+    for (;;) {
+      const char *comma = strchr(p, ',');
+      const char *end = comma ? comma : p + strlen(p);
+      const char *tok_start = p;
+      const char *tok_end = end;
+      char tok[32];
+      size_t tok_len;
+      long long id;
+      int n;
+
+      while (tok_start < tok_end && isspace((unsigned char)*tok_start))
+        tok_start++;
+      while (tok_end > tok_start && isspace((unsigned char)tok_end[-1]))
+        tok_end--;
+      tok_len = (size_t)(tok_end - tok_start);
+      if (tok_len == 0) {
+        config_fatal("%s:%d: [GPU.config] GPU_ID has an empty entry",
+                     path, lineno);
+        return;
+      }
+      if (tok_len >= sizeof(tok)) {
+        config_fatal("%s:%d: [GPU.config] GPU_ID entry is too long",
+                     path, lineno);
+        return;
+      }
+      memcpy(tok, tok_start, tok_len);
+      tok[tok_len] = '\0';
+      if (parse_nonneg_int(tok, &id) != 0 || id >= GPU_MAX_DEVICES) {
+        config_fatal("%s:%d: [GPU.config] GPU_ID '%s' must be an integer "
+                     "in 0..%d", path, lineno, tok, GPU_MAX_DEVICES - 1);
+        return;
+      }
+      if (seen_ids[id]) {
+        config_fatal("%s:%d: [GPU.config] duplicate GPU_ID %lld",
+                     path, lineno, id);
+        return;
+      }
+      seen_ids[id] = 1;
+
+      n = snprintf(canon + clen, sizeof(canon) - clen, "%s%lld",
+                   clen ? "," : "", id);
+      if (n < 0 || (size_t)n >= sizeof(canon) - clen) {
+        config_fatal("%s:%d: [GPU.config] GPU_ID list is too long "
+                     "(max %d bytes)", path, lineno,
+                     CONFIG_GPU_ID_MAX - 1);
+        return;
+      }
+      clen += (size_t)n;
+
+      if (comma == NULL) break;
+      p = comma + 1;
+    }
+    snprintf(gc.gpu_id_list, sizeof(gc.gpu_id_list), "%s", canon);
+    gc.has_gpu_id_list = 1;
+    return;
+  }
+
+  if (strcmp(key, "GPU_MEMORY_POLICY") == 0
+      || strcmp(key, "GPU_OVERUSE_POLICY") == 0) {
+    snprintf(tmp, sizeof(tmp), "%s", val);
+    s = trim(unquote_value(tmp));
+    if (strcasecmp(s, "increase") == 0) {
+      gc.policy = GPU_OVERUSE_INCREASE;
+    } else if (strcasecmp(s, "kill") == 0) {
+      gc.policy = GPU_OVERUSE_KILL;
+    } else {
+      config_fatal("%s:%d: [GPU.config] %s must be 'increase' or 'kill' "
+                   "(got '%s')", path, lineno, key, s);
+      return;
+    }
+    gc.has_policy = 1;
+    return;
+  }
+
+  if (strcmp(key, "GPU_MONITOR_INTERVAL") == 0) {
+    if (parse_pos_int(val, &v) != 0 || v > INT_MAX) {
+      config_fatal("%s:%d: [GPU.config] GPU_MONITOR_INTERVAL must be a "
+                   "positive integer in seconds (got '%s')",
+                   path, lineno, val);
+      return;
+    }
+    gc.monitor_interval = (int)v;
+    return;
+  }
+
+  config_fatal("%s:%d: unknown key '%s' in [GPU.config] "
+               "(expected GPU_ID, GPU_MEMORY_POLICY or GPU_MONITOR_INTERVAL)",
+               path, lineno, key);
+}
+
 static void set_user_limit(const char *user, const char *key,
                            const char *val, int lineno, const char *path) {
   struct UserLimit *u = limit_for(user, 1);
@@ -429,6 +636,34 @@ static void set_user_limit(const char *user, const char *key,
     return;
   }
 
+  /* gpu_memory is a string quota ("0=8G,1=12G"); empty means "unset". */
+  if (strcmp(key, "gpu_memory") == 0) {
+    char tmp[1024];
+    char *s;
+
+    snprintf(tmp, sizeof(tmp), "%s", val);
+    s = trim(unquote_value(tmp));
+    if (*s == '\0') {
+      u->gpu_memory[0] = '\0';
+      u->has_gpu_memory = 0;
+      return;
+    }
+    if (strlen(s) >= sizeof(u->gpu_memory)) {
+      config_fatal("%s:%d: [user:%s] gpu_memory is too long (%zu bytes, max %zu)",
+                   path, lineno, user, strlen(s), sizeof(u->gpu_memory) - 1);
+      return;
+    }
+    if (!config_gpu_memory_syntax_valid(s)) {
+      config_fatal("%s:%d: [user:%s] invalid gpu_memory syntax '%s' "
+                   "(expected ID=AMOUNT,... e.g. \"0=8G,1=12G\")",
+                   path, lineno, user, s);
+      return;
+    }
+    snprintf(u->gpu_memory, sizeof(u->gpu_memory), "%s", s);
+    u->has_gpu_memory = 1;
+    return;
+  }
+
   if (parse_pos_int(val, &v) != 0)
     config_fatal("%s:%d: [user:%s] %s must be a positive integer (got '%s')",
                  path, lineno, user, key, val);
@@ -447,7 +682,7 @@ static int parse_file(const char *path) {
   FILE *fp;
   char line[1024];
   int lineno = 0;
-  enum { SEC_NONE, SEC_GLOBAL, SEC_USER, SEC_PIDCLEAN } sect = SEC_NONE;
+  enum { SEC_NONE, SEC_GLOBAL, SEC_USER, SEC_PIDCLEAN, SEC_GPU } sect = SEC_NONE;
   char cur_user[USER_LIMIT_NAME_MAX] = "";
   int pidclean_path_block = 0;
 
@@ -500,10 +735,17 @@ static int parse_file(const char *path) {
         cur_user[0] = '\0';
         pidclean_path_block = 0;
         seen_pidclean_section = 1;
+      } else if (strcmp(name, "GPU.config") == 0) {
+        /* Accepted in every build (CPU-only builds ignore the values) so a
+         * config file shared across build variants always loads. */
+        sect = SEC_GPU;
+        cur_user[0] = '\0';
+        pidclean_path_block = 0;
       } else {
         close_parse_file();
         config_fatal("%s:%d: unknown section '[%s]' (expected [global], "
-                     "[user:NAME] or [pidclean.mpi])", path, lineno, name);
+                     "[user:NAME], [pidclean.mpi] or [GPU.config])",
+                     path, lineno, name);
       }
       continue;
     }
@@ -556,12 +798,14 @@ static int parse_file(const char *path) {
     } else if (sect == SEC_USER) {
       if (strcmp(cur_user, "root") == 0) seen_user_root = 1;
       set_user_limit(cur_user, key, val, lineno, path);
-    } else {
+    } else if (sect == SEC_PIDCLEAN) {
       /* Any key assignment ends a preceding path continuation block. */
       pidclean_path_block = 0;
       set_pidclean_key(key, val, lineno, path);
-      if (sect == SEC_PIDCLEAN && strcmp(key, "path") == 0)
+      if (strcmp(key, "path") == 0)
         pidclean_path_block = 1;
+    } else {
+      set_gpu_key(key, val, lineno, path);
     }
   }
 
@@ -633,6 +877,11 @@ static void finish_and_validate(const char *path) {
       u->slots = root_limit.slots;
     if (u->max_wall_time < 0)
       u->max_wall_time = root_limit.max_wall_time;
+    if (!u->has_gpu_memory && root_limit.has_gpu_memory) {
+      snprintf(u->gpu_memory, sizeof(u->gpu_memory), "%s",
+               root_limit.gpu_memory);
+      u->has_gpu_memory = 1;
+    }
 
     if (u->slots > g.slots) {
       printf("config: [user:%s] slots=%d exceeds LT_SLOTS=%d, clamped\n",
@@ -668,7 +917,10 @@ int config_load(const char *explicit_path) {
 
   memset(&g, 0, sizeof(g));
   memset(&pc, 0, sizeof(pc));
+  memset(&gc, 0, sizeof(gc));
   g.rss_interval = DEFAULT_RSS_INTERVAL;
+  gc.policy = GPU_OVERUSE_INCREASE;
+  gc.monitor_interval = DEFAULT_GPU_MONITOR_INTERVAL;
   memset(seen_global, 0, sizeof(seen_global));
   seen_user_root = 0;
   seen_pidclean_section = 0;
@@ -726,6 +978,7 @@ int config_load(const char *explicit_path) {
 int config_reload_users(char *errbuf, size_t errsz) {
   struct LtGlobalConfig saved_g = g;
   struct LtPidCleanConfig saved_pc = pc;
+  struct LtGpuConfig saved_gc = gc;
   struct UserLimit saved_root = root_limit;
   struct UserLimit *saved_limits = user_limits;
   int saved_count = user_limit_count;
@@ -747,7 +1000,10 @@ int config_reload_users(char *errbuf, size_t errsz) {
    * were at startup so relative paths keep resolving the same way. */
   memset(&g, 0, sizeof(g));
   memset(&pc, 0, sizeof(pc));
+  memset(&gc, 0, sizeof(gc));
   g.rss_interval = DEFAULT_RSS_INTERVAL;
+  gc.policy = GPU_OVERUSE_INCREASE;
+  gc.monitor_interval = DEFAULT_GPU_MONITOR_INTERVAL;
   memset(seen_global, 0, sizeof(seen_global));
   seen_user_root = 0;
   seen_pidclean_section = 0;
@@ -765,6 +1021,7 @@ int config_reload_users(char *errbuf, size_t errsz) {
     }
     g = saved_g; /* global settings are fixed for the life of the server */
     pc = saved_pc;
+    gc = saved_gc; /* [GPU.config] is global-like too: validated but kept */
     finish_and_validate(config_path_used);
 
     for (i = 0; i < saved_count; i++) {
@@ -783,6 +1040,7 @@ int config_reload_users(char *errbuf, size_t errsz) {
   /* Failure: put back the exact state that was live before the reload. */
   g = saved_g;
   pc = saved_pc;
+  gc = saved_gc;
   root_limit = saved_root;
   free(user_limits);
   user_limits = saved_limits;
@@ -803,6 +1061,7 @@ int config_reload_users(char *errbuf, size_t errsz) {
 
 const struct LtGlobalConfig *config_global(void) { return &g; }
 const struct LtPidCleanConfig *config_pidclean(void) { return &pc; }
+const struct LtGpuConfig *config_gpu(void) { return &gc; }
 const struct UserLimit *config_root_limit(void) { return &root_limit; }
 
 const struct UserLimit *config_user_limit(const char *name) {
@@ -839,6 +1098,11 @@ void config_dump(FILE *out) {
   fprintf(out, "  LT_MAXCONN      = %d\n", g.max_conn);
   fprintf(out, "  LT_RSS_INTERVAL = %d%s\n", g.rss_interval,
           g.rss_interval > 0 ? " s" : " (RSS sampling disabled)");
+  fprintf(out, "  GPU_ID         = %s\n",
+          gc.gpu_id_list[0] ? gc.gpu_id_list : "(all)");
+  fprintf(out, "  GPU policy     = %s\n",
+          gc.policy == GPU_OVERUSE_KILL ? "kill" : "increase");
+  fprintf(out, "  GPU monitor    = %d s\n", gc.monitor_interval);
   if (pc.path_count > 0) {
     fprintf(out, "  PID cleaner: enabled (select=\"%s\", group=%s, timeout=%ds, "
                  "paths=%d)\n", pc.select, pc.group, pc.timeout,
@@ -849,12 +1113,16 @@ void config_dump(FILE *out) {
     fprintf(out, "  PID cleaner: disabled (no path configured)\n");
   }
   fprintf(out, "  Users (slots / max_wall_time):\n");
-  fprintf(out, "    %-12s %5d / %lld\n",
-          "root", root_limit.slots, (long long)root_limit.max_wall_time);
+  fprintf(out, "    %-12s %5d / %lld%s%s\n",
+          "root", root_limit.slots, (long long)root_limit.max_wall_time,
+          root_limit.has_gpu_memory ? " gpu_mem=" : "",
+          root_limit.has_gpu_memory ? root_limit.gpu_memory : "");
   for (int i = 0; i < user_limit_count; i++) {
     if (strcmp(user_limits[i].name, "root") == 0) continue;
-    fprintf(out, "    %-12s %5d / %lld\n", user_limits[i].name,
-            user_limits[i].slots, (long long)user_limits[i].max_wall_time);
+    fprintf(out, "    %-12s %5d / %lld%s%s\n", user_limits[i].name,
+            user_limits[i].slots, (long long)user_limits[i].max_wall_time,
+            user_limits[i].has_gpu_memory ? " gpu_mem=" : "",
+            user_limits[i].has_gpu_memory ? user_limits[i].gpu_memory : "");
   }
 }
 

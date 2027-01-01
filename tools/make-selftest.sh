@@ -453,8 +453,8 @@ CMDS=$(echo "$LOG" | grep -cE '^(cc|gcc) ')
 [ -x local-tasker ] && ok "client binary produced" || no "client binary missing"
 [ -x local-taskerhub ] && ok "server binary produced" || no "server binary missing"
 if [ -x local-tasker ]; then
-  ./local-tasker -V 2>/dev/null | grep -q 'Build: cgroups v1, cpu-bind off, release' \
-    && ok "built binary reports the confirmed variant" \
+  ./local-tasker -V 2>/dev/null | grep -qE 'Build: cgroups v1, cpu-bind off, gpu (on|off), release' \
+    && ok "built binary reports the confirmed variant (incl. gpu state)" \
     || no "variant banner wrong" "$(./local-tasker -V 2>/dev/null | head -2)"
 fi
 

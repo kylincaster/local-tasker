@@ -11,6 +11,9 @@
 #include "sqlite.h"
 #include "utils.h"
 #include "error.h"
+#ifdef LT_GPU
+#include "gpu.h"
+#endif
 
 sqlite3 *db = NULL;
 char sql[1024*16] = "";
@@ -281,6 +284,15 @@ int open_sqlite() {
     sqlite3_free(zErrMsg);
     error_flag--;
   }
+#ifdef LT_GPU
+  /* GPU job data lives in its own GpuJobs table, never in Jobs/Finished.
+   * Create it before s_read_sqlite() calls read_DB()/gpu_db_load(). */
+  if (gpu_db_init() != 0) {
+    fprintf(stderr,
+            "[open_sqlite] cannot initialise GPU job table (GPU jobs will not "
+            "persist)\n");
+  }
+#endif
   return error_flag;
 }
 
@@ -851,5 +863,11 @@ struct Job *read_DB(int jobid, const char *table) {
   }
 
   sqlite3_finalize(stmt);
+#ifdef LT_GPU
+  /* Attach the job's GPU request/assignment/usage from the separate GpuJobs
+   * table. For CPU jobs there is no row and job->gpu stays NULL. */
+  if (gpu_db_load(job) < 0)
+    warning("read_DB: cannot load GPU data for job %i", job->jobid);
+#endif
   return job;
 }

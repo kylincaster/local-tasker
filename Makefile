@@ -6,7 +6,7 @@ CPPFLAGS+=$(GLIBCFLAGS) -D_DEFAULT_SOURCE
 
 # ---------- defaults confirmed by make.py ----------
 # `./make.py` detects the host and writes build-config.mk, which supplies the
-# default build mode (DEBUG / CGROUP_V2 / LT_CPU_BIND / PID_CLEANER). This Makefile never runs
+# default build mode (DEBUG / CGROUP_V2 / LT_CPU_BIND / PID_CLEANER / GPU). This Makefile never runs
 # detection itself, so `make` stays fast and reproducible.
 #
 # `-include` (not `include`): a plain `make` works on a fresh checkout where the
@@ -19,6 +19,10 @@ CPPFLAGS+=$(GLIBCFLAGS) -D_DEFAULT_SOURCE
 DEBUG      ?= 0
 CGROUP_V2  ?= 0
 LT_CPU_BIND ?= 0
+# GPU support: disabled by default. ./make.py enables it automatically when an
+# NVIDIA GPU is detected and records the choice in build-config.mk;
+# `make GPU=1` / `make GPU=0` override it directly.
+GPU        ?= 0
 # MPI PID Cleaner: disabled by default. ./make.py asks whether to enable it
 # (default no) and records the choice in build-config.mk; `make PID_CLEANER=1`
 # enables it directly, `PID_CLEANER=0` (or ENABLE_PID_CLEANER=0) compiles it
@@ -56,6 +60,12 @@ else
 LT_USE_PID_CLEANER := 0
 endif
 
+ifneq ($(filter $(GPU),$(LT_TRUE)),)
+LT_USE_GPU := 1
+else
+LT_USE_GPU := 0
+endif
+
 # Version string compiled into every object, so `local-tasker -V`, the hub
 # banner (main.c/server_start.c) and the diagnostic-log banner (error.c) all
 # report the same `git describe` string. Empty outside a git checkout ->
@@ -77,6 +87,10 @@ ifeq ($(LT_USE_PID_CLEANER),1)
 CFLAGS += -DENABLE_PID_CLEANER
 LDFLAGS += -lpthread
 endif
+ifeq ($(LT_USE_GPU),1)
+CFLAGS += -DLT_GPU
+LDFLAGS += -lpthread
+endif
 
 # ---------- per-variant object directory ----------
 # Every variant gets its own object directory, so switching between v1/v2 and
@@ -87,6 +101,9 @@ OBJDIR := $(OBJDIR)-v2
 endif
 ifeq ($(LT_USE_BIND),1)
 OBJDIR := $(OBJDIR)-bind
+endif
+ifeq ($(LT_USE_GPU),1)
+OBJDIR := $(OBJDIR)-gpu
 endif
 ifeq ($(LT_USE_DEBUG),1)
 OBJDIR := $(OBJDIR)-debug
@@ -113,6 +130,10 @@ BIND_VARIANT := off
 ifeq ($(LT_USE_BIND),1)
 BIND_VARIANT := on
 endif
+GPU_VARIANT := off
+ifeq ($(LT_USE_GPU),1)
+GPU_VARIANT := on
+endif
 # DEBUG builds a non-root test channel for automated (AI) testing: no cgroup
 # usage, no root requirement, separate binaries/socket/DB so it can never
 # collide with or disturb a production install. Never use for deployment.
@@ -120,14 +141,14 @@ DEBUG_VARIANT := release
 ifeq ($(LT_USE_DEBUG),1)
 DEBUG_VARIANT := debug
 endif
-CPPFLAGS += -DLT_CG_VARIANT=$(CG_VARIANT) -DLT_BIND_VARIANT=$(BIND_VARIANT)
+CPPFLAGS += -DLT_CG_VARIANT=$(CG_VARIANT) -DLT_BIND_VARIANT=$(BIND_VARIANT) -DLT_GPU_VARIANT=$(GPU_VARIANT)
 ifeq ($(LT_USE_DEBUG),1)
 CPPFLAGS += -DLT_DEBUG_BUILD=1
 endif
 
 # One-line summary printed at the end of every build, so the terminal that ran
 # `make` records which variant it just produced.
-VARIANT_SUMMARY = cgroups $(CG_VARIANT), cpu-bind $(BIND_VARIANT), $(DEBUG_VARIANT) build, objects in $(OBJDIR)/
+VARIANT_SUMMARY = cgroups $(CG_VARIANT), cpu-bind $(BIND_VARIANT), gpu $(GPU_VARIANT), $(DEBUG_VARIANT) build, objects in $(OBJDIR)/
 
 # All C sources live in src/, so the pattern rule needs a search path. Object
 # names stay flat ($(OBJDIR)/jobs.o) -- only one file per basename exists.
@@ -186,6 +207,10 @@ SERVER_OBJS += $(OBJDIR)/cpu_bind.o
 endif
 ifeq ($(LT_USE_PID_CLEANER),1)
 SERVER_OBJS += $(OBJDIR)/pidclean.o
+endif
+ifeq ($(LT_USE_GPU),1)
+SERVER_OBJS += $(OBJDIR)/gpu.o $(OBJDIR)/gpu_nvidia.o \
+	$(OBJDIR)/gpu_monitor.o $(OBJDIR)/gpu_db.o $(OBJDIR)/gpu_cgroups.o
 endif
 
 CLIENT = local-tasker

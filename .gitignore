@@ -57,3 +57,6 @@ config.ini.bak
 # Legacy per-user config, superseded by [user:NAME] in config.ini. Ignored so an
 # old file left behind by an upgrade is never committed again.
 user.txt
+
+# GPU root selftest artefacts
+lt-gpu-root-selftest.*/

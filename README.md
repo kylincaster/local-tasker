@@ -15,6 +15,7 @@ LocalTasker comes from the Task Spooler family of job spoolers, but it is no lon
 - **Visibility** — `-l` / `-A`, `-i`, `-s`, `-M json|tab|default`, `-t`, `-c`, `-o`, `--find-by-pid`.
 - **Waiting with state notifications** — `--wait-time` submits or attaches to a job, pushes state changes over the Unix socket (no polling), and returns the same detailed info as `-i` on completion or timeout; a timeout never cancels or kills the job.
 - **Resource monitoring** — `-i` reports whole-job CPU user/system/total, CPU efficiency (may exceed 100% for MPI), sampled RSS average/peak/current, and main-PID VIRT. CPU comes from the job cgroup, so it covers every rank/child/thread; RSS is polled at a configurable low frequency.
+- **GPU scheduling & isolation** — dedicated GPU build (`GPU=1`, auto-detected by `./make.py`), `-g/--gpu` multi-GPU memory requests, per-user GPU memory quotas, shared LocalTasker MPS, asynchronous memory monitoring with `increase`/`kill` overuse policies, `--gpu-detail` display, and cgroup device isolation (CPU jobs cannot touch GPUs; GPU jobs only reach their assigned cards). See [`docs/gpu.md`](docs/gpu.md).
 - **Automation** — `--on-finish` hooks with placeholders, `--n-retry`, stuck-job health checks, server-side environment flags.
 - **Simple operations** — all server settings in `config.ini`, host detection via `./make.py`, `--daemon` / `--start-service` / `--only-daemon`, single-instance guard.
 
@@ -30,6 +31,7 @@ The upstream project lives at [justanhduc/task-spooler](https://github.com/justa
 | Wall-time management | `--wtime`, `--add-wtime`, `--requeue` | Timed-out jobs are paused, moved to the queue tail and given a cooldown |
 | Scheduled execution | `--at` | Start at `+5m`, `14:00` or an ISO-style timestamp |
 | CPU / NUMA binding | `LT_CPU_BIND=1`, `--no-bind`, `--no-bind-defrag` | Topology-aware allocation, cpuset, NUMA-preserving defrag |
+| GPU scheduling & quotas | `GPU=1`, `-g/--gpu`, `--gpu-detail` | Multi-GPU memory requests, per-user quotas, shared MPS, async monitor, cgroup device isolation (see `docs/gpu.md`) |
 | PID lookup | `--find-by-pid` | Find which job owns a PID, including its descendants |
 | Rich job callbacks | `--on-finish`, `LT_ONFINISH` | Placeholders for exit code, timings, label, slots, output path |
 | Job health check | automatic | Stuck RUNNING jobs become `ABNORMAL` and release their slots |
@@ -43,7 +45,7 @@ The upstream project lives at [justanhduc/task-spooler](https://github.com/justa
 | Strict slot requests | `-N` (minimum 1) | The client rejects `-N 0` before contacting the server |
 | Bounded waiting with live state | `--wait-time` | Submit or attach to a job, wait up to a timeout with socket state notifications, and print full `-i` info; timeout leaves the job running |
 
-Inherited from Task Spooler and still present: `-l`, `-t`, `-c`, `-p`, `-o`, `-i`, `-s`, `-r`, `-w`, `-k`, `-T`, `-u`, `-U`, `-S`, `-C`, `-K`, `-D`, `-W`, `-L`, `-N`, `-d`, `-B`, `-n`, `-z`, `-O`, `-f`, `-M`, `-a`, `-F`, `-R`, `-q`. Upstream-only GPU auto-allocation (`-G`, `-g`, `TS_VISIBLE_DEVICES`) and e-mail notification (`-m`, `TS_MAILTO`) are not part of LocalTasker.
+Inherited from Task Spooler and still present: `-l`, `-t`, `-c`, `-p`, `-o`, `-i`, `-s`, `-r`, `-w`, `-k`, `-T`, `-u`, `-U`, `-S`, `-C`, `-K`, `-D`, `-W`, `-L`, `-N`, `-d`, `-B`, `-n`, `-z`, `-O`, `-f`, `-M`, `-a`, `-F`, `-R`, `-q`. Upstream's GPU flags (`-G`, `TS_VISIBLE_DEVICES`) and e-mail notification (`-m`, `TS_MAILTO`) are not part of LocalTasker; `-g/--gpu` here is the new LocalTasker multi-GPU memory request interface documented in `docs/gpu.md`.
 
 ## Quick start
 
@@ -141,15 +143,17 @@ make CGROUP_V2=1                # cgroups v2 backend
 make CGROUP_V2=0                # force cgroups v1
 make LT_CPU_BIND=1              # CPU binding (needs hwloc-generated topology.h)
 make PID_CLEANER=1              # also compile in the MPI PID Cleaner
-make CGROUP_V2=1 LT_CPU_BIND=1  # combined
+make GPU=1                      # enable GPU support (auto-detected by ./make.py)
+make GPU=0                      # force the CPU-only build
+make CGROUP_V2=1 LT_CPU_BIND=1 GPU=1  # combined
 make clean                      # remove objects and all binaries
 ./install_make                  # install to /usr/local (root required)
 ```
 
-The switches are booleans: `1/true/yes/on` enable, `0/false/no/off` disable. Every variant links to the same binary names, so check what you built:
+The switches are booleans: `1/true/yes/on` enable, `0/false/no/off` disable. `./make.py` automatically detects an NVIDIA GPU via `nvidia-smi` and records `LT_DEFAULT_GPU := 1` (falls back to the CPU-only build when absent); `--gpu` / `--no-gpu` override the detection. Every variant links to the same binary names, so check what you built:
 
 ```bash
-./local-tasker -V    # e.g. "Build: cgroups v1, cpu-bind off, release"
+./local-tasker -V    # e.g. "Build: cgroups v2, cpu-bind off, gpu on, release"
 ```
 
 `make install` installs both binaries to `$(PREFIX)/bin` plus `local-tasker.1` to `$(PREFIX)/share/man/man1`. A systemd unit, `local-tasker.service`, runs `local-taskerhub --daemon`.
@@ -178,6 +182,12 @@ max_wall_time = 604800
 
 [user:john]                      # only listed users may connect
 slots = 4                        # max_wall_time inherited from [user:root]
+gpu_memory = "0=8G,1=12G"        # optional per-GPU memory quota (G/M, inherited from root)
+
+[GPU.config]                     # optional GPU scheduling configuration
+GPU_ID = "0,1"                   # omit to auto-detect all available NVIDIA GPUs
+GPU_MEMORY_POLICY = increase     # overuse policy: increase | kill
+GPU_MONITOR_INTERVAL = 5         # memory-monitor sampling interval (seconds)
 
 [pidclean.mpi]                   # optional MPI PID Cleaner
 select = "mpiexec|mpirun"        # pgrep regex on process name
@@ -207,6 +217,13 @@ resist PID reuse. An empty `path` disables the thread even when compiled in.
 > PID acquisition, pause/resume and crash/restart recovery). Stop any
 > production hub before running the root test. Debug builds disable the
 > cleaner because they own no cgroups.
+
+The GPU feature has its own root test: `sudo ./tools/gpu-root-selftest.sh`
+(private GPU build, real CUDA probe `tools/gpu_probe.c`, cgroup device
+isolation, multi-GPU requests, pause/quota retention, SQLite crash recovery,
+and overuse policy when the driver reports numeric process memory). See
+`docs/gpu.md` for configuration, scheduling rules, cgroups v2/v1 isolation
+and WSL limitations.
 
 Rules, all enforced at startup:
 

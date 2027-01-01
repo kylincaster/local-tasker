@@ -3,6 +3,7 @@
 #include "error.h"
 #include "list.h"
 #include "user.h"
+#include "error.h"
 #include "version.h"
 #include <dirent.h>
 #include <errno.h>
@@ -16,6 +17,9 @@
 #include <unistd.h>
 #ifdef LT_CPU_BIND
 #include "cpu_bind.h"
+#endif
+#ifdef LT_GPU
+#include "gpu.h"
 #endif
 
 /* ---- path constants ---- */
@@ -250,7 +254,8 @@ void cgroups_v2_init(void) {
 #endif
 }
 
-static int cgroups_v2_cpu(int jobid, pid_t pid, int cpus) {
+static int cgroups_v2_cpu(const struct Job *job, int jobid, pid_t pid,
+                          int cpus) {
     char path[512];
     char group[64];
     int err = 0;
@@ -270,6 +275,15 @@ static int cgroups_v2_cpu(int jobid, pid_t pid, int cpus) {
     if (cg_mkdir(path) != 0) {
         return -1;
     }
+
+    /* Attach the GPU device filter before the PID becomes visible in
+     * cgroup.procs: execute.c waits for its PID there before forking the real
+     * command, so no job process can open a forbidden GPU device. */
+#ifdef LT_GPU
+    if (gpu_cgroups_enforce_job(job, path) != 0)
+        warning("Job %i: GPU cgroup device policy not applied",
+                jobid);
+#endif
 
     /* Write the CPU quota BEFORE attaching the PID. execute.c waits for the
      * PID to appear in cgroup.procs (cgroups_freeze_ok) before it forks the
@@ -543,7 +557,8 @@ void cgroups_v1_init(void) {
 #endif
 }
 
-static int cgroups_v1_cpu(int jobid, pid_t pid, int cpus) {
+static int cgroups_v1_cpu(const struct Job *job, int jobid, pid_t pid,
+                          int cpus) {
     char buf[256];
     char group[64];
     int err = 0;
@@ -573,6 +588,14 @@ static int cgroups_v1_cpu(int jobid, pid_t pid, int cpus) {
                         "running without CPU limit\n", jobid);
         err = 1;
     }
+
+#ifdef LT_GPU
+    /* The freezer cgroup is created after this function returns; the child
+     * waits for it before forking the command, so configuring the v1 devices
+     * group now covers the whole job lifetime. */
+    if (gpu_cgroups_enforce_job(job, buf) != 0)
+        warning("Job %i: GPU cgroup v1 device policy not applied", jobid);
+#endif
 
     snprintf(path, sizeof(path), "%s/cgroup.procs", buf);
     if (cg_write(path, "%d", pid) != 0) {
@@ -1339,10 +1362,10 @@ void cgroups_create_job(const struct Job *p) {
     int cpus = p->num_slots;
     if (cpus < 1) cpus = 1;
 #ifdef CGROUP_V2
-    cgroups_v2_cpu(p->jobid, p->pid, cpus);
+    cgroups_v2_cpu(p, p->jobid, p->pid, cpus);
     cgroups_accounting_create(p->jobid, p->pid);
 #else
-    cgroups_v1_cpu(p->jobid, p->pid, cpus);
+    cgroups_v1_cpu(p, p->jobid, p->pid, cpus);
     /* Attach the process to cpuacct/memory before the freezer cgroup exists:
      * execute.c waits for the freezer file, so the actual command and every
      * child it forks inherit all accounting cgroups. */
@@ -1381,6 +1404,9 @@ void cgroups_clean_job(const struct Job *p) {
 #endif
     /* Accounting hierarchies are separate on v1; on v2 this is a no-op. */
     cgroups_accounting_cleanup(group);
+#ifdef LT_GPU
+    gpu_cgroups_cleanup_job(p);
+#endif
 }
 
 void cgroups_clean_all_finished(void) {
@@ -1392,6 +1418,9 @@ void cgroups_clean_all_finished(void) {
 #endif
     /* Extra accounting hierarchies (v1); no-op on v2. */
     cgroups_accounting_clean_all();
+#ifdef LT_GPU
+    gpu_cgroups_cleanup_all();
+#endif
 }
 
 int cgroups_freeze_ok(int jobid, pid_t pid) {

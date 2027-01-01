@@ -15,6 +15,9 @@
 #     GPU (a synthetic major:minor node is used to prove the per-GPU deny)
 #   - an actual CUDA job allocating GPU memory (probe prints CUDA devices and
 #     CUDA_MPS_PINNED_DEVICE_MEM_LIMIT); multi-GPU when the host has 2+
+#   - multi-process (MPI-like) CUDA job and per-job memory aggregation when
+#     nvidia-smi reports numeric compute-app used_memory (on WSL/drivers that
+#     report [N/A], the numeric peak assertions are skipped, not failed)
 #   - GPU pause keeps the GPU reservation; GPU jobs ignore wall-time auto
 #     pause/requeue
 #   - SQLite crash recovery: SIGKILL the hub with RUNNING + PAUSED + QUEUED GPU
@@ -127,6 +130,7 @@ PROBE="$BIN/gpu_probe"
 HUB_PID=
 JOB_IDS=""
 BAD_NODE=""
+APP_MEM_NUMERIC=0
 TOTAL_MIB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1 | tr -d ' ')
 GPU_COUNT=$(nvidia-smi --query-gpu=index --format=csv,noheader | grep -c .)
 
@@ -325,6 +329,13 @@ d=data[0] if isinstance(data,list) and data else {}
 print(eval(sys.argv[1], {"d": d}))
 ' "$2"
 }
+compute_app_mem_numeric() { # true if nvidia-smi reports per-process used_memory
+    local apps
+    apps=$(nvidia-smi --query-compute-apps=pid,gpu_bus_id,used_memory \
+               --format=csv,noheader,nounits 2>/dev/null || true)
+    printf '%s\n' "$apps" | \
+        grep -qE '^[[:space:]]*[0-9]+,[^,]*,[[:space:]]*[0-9]+'
+}
 
 hdr "server startup, GPU display and MPS"
 start_server && ok "GPU release hub started" \
@@ -439,6 +450,9 @@ else
     echo "$LIST" | grep -q 'GPU: \[[1-9]' \
         && ok "list GPU usage increased while CUDA job runs ($LIST)" \
         || bad "list GPU usage did not increase: $LIST"
+    if compute_app_mem_numeric; then
+        APP_MEM_NUMERIC=1
+    fi
     read -r JPID CG <<<"$(job_pid_and_cg "$GJOB")"
     [ -d "$CG" ] && ok "job cgroup exists: $(basename "$CG")" \
         || bad "job cgroup missing: $CG"
@@ -467,11 +481,15 @@ fi
 
 hdr "multi-process (MPI-like) GPU job: per-job memory aggregation"
 SINGLE_MB=$(json_field "$GJOB" 'd.get("gpu_max_mb",[0])[0]')
-python3 - "$SINGLE_MB" <<'PY' && ok "single-process GPU job records actual peak gpu_max_mb=$SINGLE_MB MiB" \
-    || bad "single-process gpu_max_mb missing/zero: '$SINGLE_MB'"
+if [ "$APP_MEM_NUMERIC" = "1" ]; then
+    python3 - "$SINGLE_MB" <<'PY' && ok "single-process GPU job records actual peak gpu_max_mb=$SINGLE_MB MiB" \
+        || bad "single-process gpu_max_mb missing/zero: '$SINGLE_MB'"
 import sys
 sys.exit(0 if float(sys.argv[1]) > 1 else 1)
 PY
+else
+    skip "single-process gpu_max_mb peak skipped: nvidia-smi compute-app used_memory is not numeric on this driver ([N/A])"
+fi
 MP_OUT="$RUN/mp_gpu.out"
 MP_SCRIPT="$RUN/mp_gpu_test.sh"
 cat > "$MP_SCRIPT" <<EOF
@@ -505,7 +523,8 @@ if [ -n "$MJOB" ]; then
         bad "multi-process CUDA output wrong: $(cat "$MP_OUT")"
     fi
     MPEAK=$(json_field "$MJOB" 'd.get("gpu_max_mb",[0])[0]')
-    if python3 - "$SINGLE_MB" "$MPEAK" <<'PY' >"$RUN/mpcheck.out" 2>&1
+    if [ "$APP_MEM_NUMERIC" = "1" ]; then
+        if python3 - "$SINGLE_MB" "$MPEAK" <<'PY' >"$RUN/mpcheck.out" 2>&1
 import sys
 single, multi = float(sys.argv[1]), float(sys.argv[2])
 assert single > 1, "single-process baseline missing"
@@ -515,10 +534,13 @@ if not (1.5 <= ratio <= 2.5):
                          % (ratio, single, multi))
 print("OK")
 PY
-    then
-        ok "multi-process job peak is the SUM of both process usages (single=$SINGLE_MB MiB, multi=$MPEAK MiB)"
+        then
+            ok "multi-process job peak is the SUM of both process usages (single=$SINGLE_MB MiB, multi=$MPEAK MiB)"
+        else
+            bad "multi-process GPU memory aggregation wrong: $(cat "$RUN/mpcheck.out")"
+        fi
     else
-        bad "multi-process GPU memory aggregation wrong: $(cat "$RUN/mpcheck.out")"
+        skip "multi-process GPU memory aggregation skipped: nvidia-smi compute-app used_memory is not numeric on this driver ([N/A]); single=$SINGLE_MB MiB multi=$MPEAK MiB"
     fi
     [ "$(json_field "$MJOB" 'd.get("gpu_over")')" = "False" ] \
         && ok "multi-process job stays under its 1G request (gpu_over=false)" \

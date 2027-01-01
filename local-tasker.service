@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=/usr/local/sbin/local-taskerhub --only-daemon --config /home/user/Public/scripts/services/config.ini
+ExecStart=/usr/local/sbin/local-taskerhub --only-daemon --config /home/user/Public/tools/services/config.ini
 
 Restart=always
 RestartSec=3

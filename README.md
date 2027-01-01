@@ -106,7 +106,7 @@ Once the job ends, `job-<id>.info` holds the resolved values — handy for loggi
 
 ### First build: `./make.py`
 
-`./make.py` checks CPU/NUMA topology (hwloc or sysfs), the cgroups version actually available in the kernel, and the toolchain. It proposes a build mode and server configuration, asks you to confirm or adjust each value (Enter accepts), writes `config.ini` and `build-config.mk`, then runs `make clean` followed by `make` (use `--no-clean` to skip the clean). A mode the host cannot run is reported as unavailable with the reason.
+`./make.py` requires **Python 3** (a Python 2.7 invocation is rejected with a clear error). It checks CPU/NUMA topology (hwloc or sysfs), the cgroups version actually available in the kernel, and the toolchain. It proposes a build mode and server configuration, asks you to confirm or adjust each value (Enter accepts), writes `config.ini` and `build-config.mk`, then runs `make clean` followed by `make` (use `--no-clean` to skip the clean). A mode the host cannot run is reported as unavailable with the reason.
 
 `topology.h` is the one artefact a CPU-binding build cannot compile without, and it is generated from live host detection rather than shipped. So the generator is probed **before** the first question: if `gen_topology.py` cannot produce a header on this host (no hwloc/`lstopo`, unreadable topology), the binding modes are marked unavailable with that reason instead of failing after you have already confirmed everything. When you do pick a binding mode, `make.py` asks how cores should be grouped — `by_l2`, `by_core`, `by_l1`, `by_l3` or `by_numa`, showing the group and CPU count each gives — and remembers the answer in `build-config.mk`, so a re-run keeps the same CPU layout. `LT_SLOTS` is proposed from that topology's real CPU count.
 
@@ -200,8 +200,13 @@ for `timeout` seconds and then their entire process tree is terminated (children
 first, `SIGTERM` then `SIGKILL`). The cache uses `/proc/PID/stat` starttime to
 resist PID reuse. An empty `path` disables the thread even when compiled in.
 
-> **TODO:** cgroups v2 + MPI PID Cleaner has not been tested yet. The cgroup
-> membership scan and cleanup path have only been verified against cgroups v1.
+> **Verified:** cgroups v2 and the MPI PID Cleaner are covered by
+> `tools/cgroups-v2-selftest.sh` (unprivileged fake-v2-tree test) and
+> `tools/cgroups-v2-root-selftest.sh` (real root run on a cgroups v2 host,
+> covering PID ownership/cleanup together with CPU quotas, cpuset binding,
+> PID acquisition, pause/resume and crash/restart recovery). Stop any
+> production hub before running the root test. Debug builds disable the
+> cleaner because they own no cgroups.
 
 Rules, all enforced at startup:
 

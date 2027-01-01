@@ -900,8 +900,11 @@ static void client_ensure_connected(void) {
   }
   if (!(errno == ENOENT || errno == ECONNREFUSED))
     error("Error: cannot connect to the server");
-  if (errno == ECONNREFUSED)
-    unlink(socket_path);
+  /* Do NOT unlink a refused socket here. A server may have replaced the stale
+   * socket between our failed connect() and this point, and unlinking it would
+   * make the newly started server unreachable (clients loop with ENOENT).
+   * Stale-socket removal belongs to the server startup path, which is the side
+   * that actually binds the path. */
   int may_start;
 #ifdef LT_DEBUG_BUILD
   /* Debug builds are the non-root test channel: no cgroups, no root, so the

@@ -980,6 +980,15 @@ int pidclean_start(const struct LtPidCleanConfig *cfg) {
     struct group *gr;
     int i;
 
+#ifdef LT_DEBUG_BUILD
+    /* Debug builds have no cgroups, so job ownership cannot be verified.
+     * Running the cleaner there would misclassify managed MPI jobs as
+     * orphans, so keep it disabled. */
+    if (cfg != NULL && cfg->path_count > 0)
+        pc_log("[pidclean] disabled in debug build (no cgroups)\n");
+    return -1;
+#endif
+
     if (cfg == NULL || cfg->path_count <= 0) return -1; /* disabled by config */
     if (cfg->select[0] == '\0' || cfg->group[0] == '\0'
         || cfg->timeout <= 0)

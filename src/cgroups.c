@@ -20,11 +20,12 @@
 
 /* ---- path constants ---- */
 
+#define CGROUP_DIR              LT_CGROUP_ROOT
+
 #ifdef CGROUP_V2
 
-#define CGROUP_DIR              "/sys/fs/cgroup"
-#define CGROUP_CONTROLLERS      "/sys/fs/cgroup/cgroup.controllers"
-#define CGROUP_SUBTREE_CONTROL  "/sys/fs/cgroup/cgroup.subtree_control"
+#define CGROUP_CONTROLLERS      CGROUP_DIR "/cgroup.controllers"
+#define CGROUP_SUBTREE_CONTROL  CGROUP_DIR "/cgroup.subtree_control"
 #define CGROUP_PROCS            "cgroup.procs"
 #define CGROUP_CPU_MAX          "cpu.max"
 #define CGROUP_FREEZE           "cgroup.freeze"
@@ -32,10 +33,10 @@
 
 #else
 
-#define CGROUP_V1_CPU_DIR       "/sys/fs/cgroup/cpu"
-#define CGROUP_V1_CPUACCT_DIR   "/sys/fs/cgroup/cpuacct"
-#define CGROUP_V1_MEMORY_DIR    "/sys/fs/cgroup/memory"
-#define CGROUP_V1_FREEZE_DIR    "/sys/fs/cgroup/freezer"
+#define CGROUP_V1_CPU_DIR       CGROUP_DIR "/cpu"
+#define CGROUP_V1_CPUACCT_DIR   CGROUP_DIR "/cpuacct"
+#define CGROUP_V1_MEMORY_DIR    CGROUP_DIR "/memory"
+#define CGROUP_V1_FREEZE_DIR    CGROUP_DIR "/freezer"
 
 #endif /* CGROUP_V2 */
 
@@ -108,6 +109,53 @@ static inline void cg_group_name(int jobid, pid_t pid, char *buf, size_t size) {
     snprintf(buf, size, CGROUP_PATTERN, jobid, pid);
 }
 
+#if defined(CGROUP_V2) && !defined(LT_DEBUG_BUILD)
+/* Match a whole whitespace-separated token. A plain strstr() is wrong for
+ * cgroup controller lists because "cpu" is a substring of "cpuset". */
+static int cg_has_token(const char *line, const char *token)
+{
+    size_t tlen = strlen(token);
+    const char *p = line;
+
+    while (p != NULL && *p != '\0') {
+        const char *start;
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+            p++;
+        if (*p == '\0')
+            break;
+        start = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n' &&
+               *p != '\r')
+            p++;
+        /* The kernel prints subtree_control without +/- markers, but accept
+         * a leading marker as well (a plain-file test emulator may keep the
+         * literal "+cpu" that was written). */
+        if (p - start > 1 && (*start == '+' || *start == '-')) {
+            start++;
+        }
+        if ((size_t)(p - start) == tlen && strncmp(start, token, tlen) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Read the single-line controller list files. Returns 0 on success. */
+static int cg_read_first_line(const char *path, char *buf, size_t size)
+{
+    FILE *fp = fopen(path, "r");
+    if (fp == NULL)
+        return -1;
+    buf[0] = '\0';
+    if (fgets(buf, (int)size, fp) == NULL) {
+        fclose(fp);
+        return -1;
+    }
+    fclose(fp);
+    buf[strcspn(buf, "\r\n")] = '\0';
+    return 0;
+}
+#endif /* CGROUP_V2 && !LT_DEBUG_BUILD */
+
 /* ================================================================
  *  Internal implementations — v1 or v2, selected at compile time
  * ================================================================ */
@@ -120,9 +168,37 @@ static inline void cg_group_name(int jobid, pid_t pid, char *buf, size_t size) {
 
 /* ---- v2 internal ---- */
 
+/* Enable one controller in the root subtree_control. Writing "+name" when it
+ * is already enabled is unnecessary (and on a fake test tree a plain file
+ * write would overwrite the list instead of merging), so check first. */
+static int cgroups_v2_enable_controller(const char *name)
+{
+    char cur[256] = "";
+    char op[64];
+    char verify[256] = "";
+
+    if (cg_read_first_line(CGROUP_SUBTREE_CONTROL, cur, sizeof(cur)) == 0 &&
+        cg_has_token(cur, name))
+        return 0;
+
+    snprintf(op, sizeof(op), "+%s", name);
+    if (cg_write(CGROUP_SUBTREE_CONTROL, "%s", op) != 0)
+        return -1;
+
+    if (cg_read_first_line(CGROUP_SUBTREE_CONTROL, verify, sizeof(verify)) != 0 ||
+        !cg_has_token(verify, name)) {
+        warning("cgroup v2: '%s' controller not propagated to %s (got \"%s\"). "
+                "Check parent cgroup subtree_control.",
+                name, CGROUP_SUBTREE_CONTROL, verify);
+        return -1;
+    }
+    return 0;
+}
+
 void cgroups_v2_init(void) {
-    FILE *fp = fopen(CGROUP_CONTROLLERS, "r");
-    if (!fp) {
+    char controllers[256] = "";
+    if (cg_read_first_line(CGROUP_CONTROLLERS, controllers,
+                           sizeof(controllers)) != 0) {
         error("cgroup v2: cannot open %s.\n"
               "This binary was built with CGROUP_V2=1 (cgroups " LT_MAKE_STR(LT_CG_VARIANT) "), "
               "but this host does not provide the unified v2 hierarchy.\n"
@@ -131,26 +207,11 @@ void cgroups_v2_init(void) {
               CGROUP_CONTROLLERS);
     }
 
-    char line[256];
-    int has_cpu = 0;
-    int has_memory = 0;
+    int has_cpu = cg_has_token(controllers, "cpu");
+    int has_memory = cg_has_token(controllers, "memory");
 #ifdef LT_CPU_BIND
-    int has_cpuset = 0;
+    int has_cpuset = cg_has_token(controllers, "cpuset");
 #endif
-    if (fgets(line, sizeof(line), fp)) {
-        if (strstr(line, "cpu")) {
-            has_cpu = 1;
-        }
-        if (strstr(line, "memory")) {
-            has_memory = 1;
-        }
-#ifdef LT_CPU_BIND
-        if (strstr(line, "cpuset")) {
-            has_cpuset = 1;
-        }
-#endif
-    }
-    fclose(fp);
 
     /* cpu controller is required */
     if (!has_cpu) {
@@ -159,30 +220,15 @@ void cgroups_v2_init(void) {
               CGROUP_CONTROLLERS);
     }
 
-    /* Write +cpu and verify */
-    if (cg_write(CGROUP_SUBTREE_CONTROL, "+cpu") != 0) {
+    if (cgroups_v2_enable_controller("cpu") != 0) {
         error("cgroup v2: failed to enable 'cpu' controller — "
               "check %s permissions", CGROUP_SUBTREE_CONTROL);
-    }
-    {
-        char verify[256] = "";
-        FILE *vfp = fopen(CGROUP_SUBTREE_CONTROL, "r");
-        if (vfp) {
-            if (fgets(verify, sizeof(verify), vfp))
-                verify[strcspn(verify, "\n")] = '\0';
-            fclose(vfp);
-        }
-        if (!strstr(verify, "cpu")) {
-            error("cgroup v2: 'cpu' controller not propagated to %s "
-                  "(got \"%s\"). Check parent cgroup subtree_control.",
-                  CGROUP_SUBTREE_CONTROL, verify);
-        }
     }
 
     /* memory is only needed for RSS monitoring. Enabling it is best-effort:
      * a container may not delegate it, and jobs must still run unmonitored. */
     if (has_memory) {
-        if (cg_try_write(CGROUP_SUBTREE_CONTROL, "+memory") != 0)
+        if (cgroups_v2_enable_controller("memory") != 0)
             warning("cgroup v2: cannot enable 'memory' controller; "
                     "RSS monitoring will be unavailable");
     } else {
@@ -197,23 +243,9 @@ void cgroups_v2_init(void) {
               CGROUP_CONTROLLERS);
     }
 
-    if (cg_write(CGROUP_SUBTREE_CONTROL, "+cpuset") != 0) {
+    if (cgroups_v2_enable_controller("cpuset") != 0) {
         error("cgroup v2: failed to enable 'cpuset' controller — "
               "check %s permissions", CGROUP_SUBTREE_CONTROL);
-    }
-    {
-        char verify[256] = "";
-        FILE *vfp = fopen(CGROUP_SUBTREE_CONTROL, "r");
-        if (vfp) {
-            if (fgets(verify, sizeof(verify), vfp))
-                verify[strcspn(verify, "\n")] = '\0';
-            fclose(vfp);
-        }
-        if (!strstr(verify, "cpuset")) {
-            error("cgroup v2: 'cpuset' controller not propagated to %s "
-                  "(got \"%s\"). Check parent cgroup subtree_control.",
-                  CGROUP_SUBTREE_CONTROL, verify);
-        }
     }
 #endif
 }
@@ -223,27 +255,37 @@ static int cgroups_v2_cpu(int jobid, pid_t pid, int cpus) {
     char group[64];
     int err = 0;
 
+    if (cpus < 1)
+        cpus = 1;
+
     cg_group_name(jobid, pid, group, sizeof(group));
     snprintf(path, sizeof(path), CGROUP_DIR "/%s", group);
     printf("Create cgroups v2 folder at %s\n", path);
 
-    long period = 100000;
-    long quota  = (long)cpus * period;
+    const long long period = 100000;
+    const long long quota  = (long long)cpus * period;
 
+    /* With CPU binding the directory was already created by
+     * cgroups_set_cpuset_guarded(); that is fine (EEXIST is accepted). */
     if (cg_mkdir(path) != 0) {
         return -1;
     }
 
+    /* Write the CPU quota BEFORE attaching the PID. execute.c waits for the
+     * PID to appear in cgroup.procs (cgroups_freeze_ok) before it forks the
+     * real command, so this ordering guarantees no job process can ever run
+     * outside the quota. */
     snprintf(path, sizeof(path), CGROUP_DIR "/%s/" CGROUP_CPU_MAX, group);
-    if (cg_write(path, "%ld %ld", quota, period) != 0) {
+    if (cg_write(path, "%lld %lld", quota, period) != 0) {
         fprintf(stderr, "Warning: cannot set cpu.max for job %d — "
                         "running without CPU limit\n", jobid);
         err = 1;
     }
 
-    snprintf(path, sizeof(path), CGROUP_DIR "/%s/" CGROUP_PROCS, group);
-    if (cg_write(path, "%d", pid) != 0) {
-        return -1;
+    if (pid > 0) {
+        snprintf(path, sizeof(path), CGROUP_DIR "/%s/" CGROUP_PROCS, group);
+        if (cg_write(path, "%d", (int)pid) != 0)
+            return -1;
     }
 
     return err ? -1 : 0;
@@ -490,13 +532,13 @@ void cgroups_v1_init(void) {
 
 #ifdef LT_CPU_BIND
     /* cpuset controller: required for CPU binding */
-    if (stat("/sys/fs/cgroup/cpuset", &st) != 0 || !S_ISDIR(st.st_mode)) {
-        error("cgroup v1: '/sys/fs/cgroup/cpuset' not found — "
-              "CPU binding requires cpuset controller");
+    if (stat(CGROUP_DIR "/cpuset", &st) != 0 || !S_ISDIR(st.st_mode)) {
+        error("cgroup v1: '%s/cpuset' not found — "
+              "CPU binding requires cpuset controller", CGROUP_DIR);
     }
-    if (access("/sys/fs/cgroup/cpuset", W_OK) != 0) {
-        error("cgroup v1: '/sys/fs/cgroup/cpuset' not writable — "
-              "run as root");
+    if (access(CGROUP_DIR "/cpuset", W_OK) != 0) {
+        error("cgroup v1: '%s/cpuset' not writable — "
+              "run as root", CGROUP_DIR);
     }
 #endif
 }
@@ -768,7 +810,7 @@ static void cgroups_v1_clean_dir(const char *cg_dir, cleanup_func_t cleanup_func
 #ifdef LT_CPU_BIND
 static int cgroups_v1_cleanup_cpuset(const char *group) {
     char path[512];
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s", group);
+    snprintf(path, sizeof(path), CGROUP_DIR "/cpuset/%s", group);
 
     for (int i = 0; i < 100; i++) {
         if (rmdir(path) == 0 || errno == ENOENT) {
@@ -848,10 +890,8 @@ static int cg_read_kv_int64(const char *path, const char *key, int64_t *out)
 
 #ifdef CGROUP_V2
 
-/* NOTE: the v2 runtime paths below are compiled in every `CGROUP_V2=1` build
- * but could not be exercised on this cgroups v1 development host. Treat their
- * runtime behaviour as unverified; the v1 paths are covered by
- * tools/resource-selftest.sh. */
+/* The v2 runtime paths are covered by tools/cgroups-v2-selftest.sh (fake tree)
+ * and tools/cgroups-v2-root-selftest.sh (real cgroups v2 host as root). */
 static int cg_v2_acct_detected;
 static int cg_v2_cpu_acct;
 static int cg_v2_mem_acct;
@@ -1115,9 +1155,14 @@ int cgroups_get_rss_kb(const struct Job *p, int64_t *rss_kb)
  * Debug builds have no cgroups, so they report an empty set. */
 #ifdef LT_DEBUG_BUILD
 int cgroups_collect_members(struct CgroupMember **out, size_t *out_count) {
-    *out = NULL;
-    *out_count = 0;
-    return 0;
+    (void)out;
+    (void)out_count;
+    if (out != NULL) *out = NULL;
+    if (out_count != NULL) *out_count = 0;
+    /* No cgroups exist in a debug build, so ownership cannot be determined.
+     * Returning -1 (rather than an empty success) makes callers such as the
+     * MPI PID Cleaner skip cleanup instead of killing every matching job. */
+    return -1;
 }
 #else
 static int cgroup_member_append(struct CgroupMember **arr, size_t *count,
@@ -1494,8 +1539,7 @@ int cgroups_set_cpuset(int jobid, pid_t pid, const void *valloc)
 }
 
 /* 读取 cgroup 文件内容到静态缓冲区，返回指针或 NULL */
-static const char *cg_read_file(const char *path)
-{
+static const char *cg_read_file(const char *path){
     static char buf[4096];
     int fd = open(path, O_RDONLY);
     if (fd < 0) return NULL;
@@ -1569,9 +1613,10 @@ int cgroups_set_cpuset_guarded(int jobid, pid_t pid,
 #ifdef CGROUP_V2
     snprintf(path, sizeof(path), CGROUP_DIR "/%s", group);
 #else
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s", group);
+    snprintf(path, sizeof(path), CGROUP_DIR "/cpuset/%s", group);
 #endif
-    cg_mkdir(path);
+    if (cg_mkdir(path) != 0)
+        return 0;
 
     /* 只有已经附着任务的 cgroup 才需要护栏。首次写入时 cgroup 是新建的
      * （cpuset.cpus 为空，或尚未绑定任何进程）；此处的 "no tasks" 判据
@@ -1579,7 +1624,7 @@ int cgroups_set_cpuset_guarded(int jobid, pid_t pid,
 #ifdef CGROUP_V2
     snprintf(path, sizeof(path), CGROUP_DIR "/%s/cgroup.procs", group);
 #else
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cgroup.procs", group);
+    snprintf(path, sizeof(path), CGROUP_DIR "/cpuset/%s/cgroup.procs", group);
 #endif
     guard_active = cg_has_tasks(path);
 
@@ -1588,7 +1633,7 @@ int cgroups_set_cpuset_guarded(int jobid, pid_t pid,
 #ifdef CGROUP_V2
         snprintf(path, sizeof(path), CGROUP_DIR "/%s/cpuset.cpus", group);
 #else
-        snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cpuset.cpus", group);
+        snprintf(path, sizeof(path), CGROUP_DIR "/cpuset/%s/cpuset.cpus", group);
 #endif
         cur = cg_read_file(path);
         if (cur && !cgroups_cpuset_covers(cur, cpus)) {
@@ -1600,7 +1645,7 @@ int cgroups_set_cpuset_guarded(int jobid, pid_t pid,
 #ifdef CGROUP_V2
             snprintf(path, sizeof(path), CGROUP_DIR "/%s/cpuset.mems", group);
 #else
-            snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cpuset.mems", group);
+            snprintf(path, sizeof(path), CGROUP_DIR "/cpuset/%s/cpuset.mems", group);
 #endif
             cur = cg_read_file(path);
             if (cur && !cgroups_cpuset_covers(cur, mems)) {
@@ -1613,22 +1658,30 @@ int cgroups_set_cpuset_guarded(int jobid, pid_t pid,
     /* 2. 写入 */
 #ifdef CGROUP_V2
     snprintf(path, sizeof(path), CGROUP_DIR "/%s/cpuset.cpus", group);
-    cg_write(path, "%s", cpus);
+    if (cg_write(path, "%s", cpus) != 0)
+        return 0;
     if (have_mems) {
         snprintf(path, sizeof(path), CGROUP_DIR "/%s/cpuset.mems", group);
-        cg_write(path, "%s", mems);
+        if (cg_write(path, "%s", mems) != 0)
+            return 0;
     }
+    /* Unified hierarchy: the PID is attached later by cgroups_v2_cpu(),
+     * after cpu.max is written. Attaching it here would let execute.c's
+     * cgroups_freeze_ok() wait succeed before the CPU quota exists. */
 #else
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cpuset.cpus", group);
-    cg_write(path, "%s", cpus);
+    snprintf(path, sizeof(path), CGROUP_DIR "/cpuset/%s/cpuset.cpus", group);
+    if (cg_write(path, "%s", cpus) != 0)
+        return 0;
     if (have_mems) {
-        snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cpuset.mems", group);
-        cg_write(path, "%s", mems);
+        snprintf(path, sizeof(path), CGROUP_DIR "/cpuset/%s/cpuset.mems", group);
+        if (cg_write(path, "%s", mems) != 0)
+            return 0;
     }
 
     /* 将 PID 写入 cgroup.procs */
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/cpuset/%s/cgroup.procs", group);
-    cg_write(path, "%d", (int)pid);
+    snprintf(path, sizeof(path), CGROUP_DIR "/cpuset/%s/cgroup.procs", group);
+    if (cg_write(path, "%d", (int)pid) != 0)
+        return 0;
 #endif
 
     return 1;
@@ -1705,13 +1758,18 @@ static void cgroup_remove_orphan(const char *scan_dir, const char *group)
  */
 void cgroups_restore_all_cpu_bind(void)
 {
+#ifdef LT_DEBUG_BUILD
+    /* Debug builds never own cgroups. Scanning /sys/fs/cgroup here would see
+     * (and try to clean) the production root server's job cgroups. */
+    return;
+#endif
     /* 重启恢复不受 --no-bind 影响：已有 cgroup 中的 binding 需要重建 */
 
     const char *scan_dir;
 #ifdef CGROUP_V2
     scan_dir = CGROUP_DIR;           /* /sys/fs/cgroup/ — 统一层级 */
 #else
-    scan_dir = "/sys/fs/cgroup/cpuset";  /* v1 独立 cpuset 层级 */
+    scan_dir = CGROUP_DIR "/cpuset";  /* v1 独立 cpuset 层级 */
 #endif
 
     DIR *dir = opendir(scan_dir);

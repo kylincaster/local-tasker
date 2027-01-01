@@ -275,7 +275,13 @@ void cpu_bind_init(void)
 
 int cpu_bind_enabled(void)
 {
+#ifdef LT_DEBUG_BUILD
+    /* Debug builds never touch cgroups: binding would have no kernel effect
+     * and must not cap slots or trigger restart/defrag cgroup I/O. */
+    return 0;
+#else
     return !cpu_bind_disabled;
+#endif
 }
 
 void cpu_bind_set_disabled(int disabled)
@@ -376,6 +382,7 @@ struct CpuAlloc *cpu_bind_alloc_init(int jobid, int max_cpus)
 }
 
 /* defrag 排序：(quality ASC, N DESC) */
+#ifndef LT_DEBUG_BUILD
 static int alloc_defrag_cmp(const void *a, const void *b)
 {
     struct CpuAlloc *pa = *(struct CpuAlloc **)a;
@@ -384,6 +391,7 @@ static int alloc_defrag_cmp(const void *a, const void *b)
         return pa->quality - pb->quality;
     return pb->count - pa->count;
 }
+#endif
 
 #ifdef LT_CPU_BIND
 /* ---- sync defrag work (cpu_bind_defrag_run uses main-thread globals) ---- */
@@ -432,7 +440,7 @@ void cgroup_io_wait_if_busy(void)
  * 因此：先按"旧集合 → 新集合"判断是否缩小，若缩小则连同记账一起回滚，
  * 让 in-memory 记账始终与 cgroup 里的实际 cpuset 一致。
  * ------------------------------------------------------------------ */
-
+#ifndef LT_DEBUG_BUILD
 /* 把 CPU 数组格式化成 cpuset 字符串（复用 cpu_bind_format_cpus） */
 static char *cpus_array_to_str(const int *cpus, int count)
 {
@@ -669,12 +677,12 @@ static int io_freeze_v2(int jobid, pid_t pid)
 {
     char path[512], group[64];
     io_cg_group_name(jobid, pid, group, sizeof(group));
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/%s/cgroup.freeze", group);
+    snprintf(path, sizeof(path), LT_CGROUP_ROOT "/%s/cgroup.freeze", group);
     if (io_cg_write(path, "1") != 0) return -1;
 
     /* wait for frozen */
     char events[512];
-    snprintf(events, sizeof(events), "/sys/fs/cgroup/%s/cgroup.events", group);
+    snprintf(events, sizeof(events), LT_CGROUP_ROOT "/%s/cgroup.events", group);
     for (int i = 0; i < 200; i++) {
         FILE *fp = fopen(events, "r");
         if (!fp) return -1;
@@ -697,12 +705,12 @@ static int io_thaw_v2(int jobid, pid_t pid)
 {
     char path[512], group[64];
     io_cg_group_name(jobid, pid, group, sizeof(group));
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/%s/cgroup.freeze", group);
+    snprintf(path, sizeof(path), LT_CGROUP_ROOT "/%s/cgroup.freeze", group);
     io_cg_write(path, "0");
 
     /* wait for thawed */
     char events[512];
-    snprintf(events, sizeof(events), "/sys/fs/cgroup/%s/cgroup.events", group);
+    snprintf(events, sizeof(events), LT_CGROUP_ROOT "/%s/cgroup.events", group);
     for (int i = 0; i < 200; i++) {
         FILE *fp = fopen(events, "r");
         if (!fp) return 0;
@@ -729,7 +737,7 @@ static int io_freeze_v1(int jobid, pid_t pid, int is_sleep)
     }
     char path[512], group[64];
     io_cg_group_name(jobid, pid, group, sizeof(group));
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/freezer/%s/freezer.state", group);
+    snprintf(path, sizeof(path), LT_CGROUP_ROOT "/freezer/%s/freezer.state", group);
     return io_cg_write(path, "FROZEN");
 }
 
@@ -737,7 +745,7 @@ static int io_thaw_v1(int jobid, pid_t pid)
 {
     char path[512], group[64];
     io_cg_group_name(jobid, pid, group, sizeof(group));
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/freezer/%s/freezer.state", group);
+    snprintf(path, sizeof(path), LT_CGROUP_ROOT "/freezer/%s/freezer.state", group);
     int ret = io_cg_write(path, "THAWED");
     kill(pid, SIGCONT);
     return ret;
@@ -815,12 +823,15 @@ static void *defrag_io_thread(void *arg)
     free(work);
     return NULL;
 }
+#endif /* !LT_DEBUG_BUILD */
 #endif /* LT_CPU_BIND */
 
 /* ---- sync defrag: kept for API backward compat, unused internally ---- */
 int cpu_bind_defrag(void)
 {
-#ifdef LT_CPU_BIND
+#ifdef LT_DEBUG_BUILD
+    return 0;
+#elif defined(LT_CPU_BIND)
     int count = (int)vec_size(&cpu_allocs);
     if (count <= 0) return 0;
 
@@ -857,6 +868,9 @@ int cpu_bind_defrag(void)
 
 int cpu_bind_defrag_start(void)
 {
+#ifdef LT_DEBUG_BUILD
+    return 0;
+#else
     if (!cpu_bind_defrag_enabled()) return -1;
 
     int count = (int)vec_size(&cpu_allocs);
@@ -1028,6 +1042,7 @@ int cpu_bind_defrag_start(void)
     }
     pthread_detach(thr);
     return 0;
+#endif /* LT_DEBUG_BUILD */
 }
 #endif /* LT_CPU_BIND */
 

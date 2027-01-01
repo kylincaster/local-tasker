@@ -8,13 +8,13 @@ imports this file.
 
 ## Current build / runtime variant
 
-**The deployed build is cgroups v1 — not v2.**
+**The currently configured build is cgroups v2 with CPU binding (by_l2).**
 
 | Item | Value |
 |---|---|
-| Build command | `./make.py` (first run) then `make` — currently **cgroups v1, no CPU binding** |
-| cgroups backend | **v1** (`/sys/fs/cgroup/{cpu,freezer}`) |
-| CPU binding (`LT_CPU_BIND`) | **disabled** |
+| Build command | `./make.py` (first run) then `make` — currently **cgroups v2, CPU binding enabled** |
+| cgroups backend | **v2** (`/sys/fs/cgroup` unified, `cpu.max` + `cgroup.freeze`) |
+| CPU binding (`LT_CPU_BIND`) | **enabled** (`topology.h`, strategy `by_l2`) |
 | Client binary | `./local-tasker` |
 | Server binary | `./local-taskerhub` |
 | Version string | `git describe --tags --dirty --always` at build time; `src/version.h` fallback `2.9.0` |
@@ -40,9 +40,11 @@ replace client and server together.
 server. `normalize_num_slots()` in `src/jobs.c` stays only as a server-side guard
 for stale or foreign clients.
 
-Do **not** assume cgroups v2 paths (`cpu.max`, `cgroup.freeze`,
-`cgroup.subtree_control`) exist on this host. `/sys/fs/cgroup/cgroup.controllers`
-is absent; v1 controllers are mounted individually.
+This host provides the unified cgroups v2 hierarchy (`cpu.max`, `cgroup.freeze`,
+`cgroup.subtree_control`). A wrong-variant binary (e.g. cgroups v1 on this
+host) refuses to start with a clear error, so always check
+`./local-tasker -V` after building. The v2 paths are verified on this host by
+`tools/cgroups-v2-selftest.sh` and `tools/cgroups-v2-root-selftest.sh`.
 
 ## Build variants (all must keep compiling)
 
@@ -55,7 +57,10 @@ make DEBUG=1                                # non-root test channel (see below)
 
 ### `make.py`: setup, not build logic
 
-`./make.py` is the first-run entry point. It detects the host (CPU/NUMA topology
+`./make.py` is the first-run entry point and requires **Python 3**; a Python 2.7
+invocation is refused with an explicit message. The implementation lives in
+`make_impl.py` and `make.py` is the version-checking launcher (importable by
+tests as before). It detects the host (CPU/NUMA topology
 via hwloc or sysfs, the real cgroup backend, toolchain, `config.ini`), proposes a
 build mode, asks for confirmation, then writes:
 
@@ -225,6 +230,11 @@ make CLIENT=/tmp/lt/local-tasker     && mv /tmp/lt/local-tasker     ./local-task
 
 `testbench.sh` and `manual_test.sh` exercise the binaries end-to-end. There is no
 unit-test framework; ad-hoc harnesses link the real `.o` files from `/tmp`.
+`tools/cgroups-v2-selftest.sh` covers the v2 code paths against an unprivileged
+fake cgroup tree, and `tools/cgroups-v2-root-selftest.sh` runs the full v2 job,
+pause/resume, crash/restart, PID acquisition and MPI PID Cleaner flow on a real
+cgroups v2 host as root (stop any production hub first — it refuses otherwise,
+or set `LT_V2_TEST_ALLOW_RUNNING_HUB=1`).
 
 Starting a server as a non-root user is refused by design, and cgroup setup
 requires writable controllers, so functional tests need root or a user namespace
@@ -287,7 +297,7 @@ All C sources live in **`src/`**; the repository root holds only build entry
 points, configuration and docs.
 
 ```
-Makefile                make.py                 build-config.mk (generated)
+Makefile                make.py                 make_impl.py            build-config.mk (generated)
 src/                    all .c/.h, plus vendored src/cjson/
   cjson/                vendored cJSON (included as "cjson/cJSON.h")
 tools/                  test/helper scripts
@@ -597,8 +607,13 @@ missing.
 - `tools/resource-selftest.sh` runs the v1 paths end to end as uid 0 in a user
   namespace with a tmpfs `/sys/fs/cgroup` and a cgroup-file emulator. It does
   **not** prove kernel accounting coverage; a real root run is still the final
-  check. The v2 code paths compile in every v2 variant but could not be run on
-  this cgroups v1 host — treat v2 runtime behaviour as unverified.
+  check. `tools/cgroups-v2-selftest.sh` exercises the v2 CPU quota, cpuset
+  binding/shrink guard, freeze/thaw, membership scan (`cgroup.procs` PIDs) and
+  restart recovery against a temporary fake v2 tree with an unprivileged build
+  (`LT_CGROUP_ROOT` override). `tools/cgroups-v2-root-selftest.sh` verifies the
+  same v2 paths on a real cgroups v2 host as root, plus paused/running job
+  restart recovery, PID acquisition and MPI PID Cleaner ownership/cleanup
+  (51 checks, all passing).
 
 ### Configuration (`config.ini`)
 
@@ -644,8 +659,11 @@ Loading rules, all enforced in `src/config.c`:
   `obj-*-pidclean`). Ownership is checked by enumerating
   `LOCALTASKER_*` CPU/unified cgroup directories and reading their
   `cgroup.procs` once per scan (`cgroups_collect_members()`), not per PID.
-  **TODO:** cgroups v2 + MPI PID Cleaner has not been tested yet; verification
-  so far is cgroups v1 only.
+  `tools/cgroups-v2-selftest.sh` covers the v2 membership scan (and the other
+  v2 cgroup paths) against a temporary fake cgroup tree without root, and
+  `tools/cgroups-v2-root-selftest.sh` verifies the same ownership/cleanup flow
+  on a real cgroups v2 host as root. Debug builds disable the cleaner because
+  they own no cgroups.
 - A user value above the matching global cap is clamped (and printed).
 - A key absent from `[user:NAME]` is inherited from `[user:root]`.
 - Only users explicitly listed in `config.ini` are admitted; an unlisted UID is

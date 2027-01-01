@@ -953,9 +953,12 @@ static enum Break client_read(int index) {
         }
         printf("RECONNECT %d for %s\n", jp->jobid, jstate2string(jp->state));
 
-        /* Accept QUEUED, DELINK, RUNNING (and LOCKED/WAIT for completeness) */
+        /* Accept QUEUED, DELINK, RUNNING, PAUSE (frozen job restored by a
+         * server restart still needs its client for ENDJOB after --cont) and
+         * ABNORMAL (still alive, needs ENDJOB), plus LOCKED/WAIT. */
         if ((jp->state == QUEUED || jp->state == DELINK
-             || jp->state == RUNNING || jp->state == LOCKED
+             || jp->state == RUNNING || jp->state == PAUSE
+             || jp->state == ABNORMAL || jp->state == LOCKED
              || jp->state == WAIT)
             && jp->user == user) {
 

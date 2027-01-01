@@ -9,6 +9,13 @@
 
 #include "jobs.h"
 
+/* Root of the cgroup filesystem. Production builds always use the kernel's
+ * fixed mount point; the test harness may override it at compile time to run
+ * the real v2 code paths against a temporary fake tree without root. */
+#ifndef LT_CGROUP_ROOT
+#define LT_CGROUP_ROOT "/sys/fs/cgroup"
+#endif
+
 /* Naming pattern of a per-job cgroup: LOCALTASKER_<jobid>_<pid>.
    Single source of truth: cgroups.c, cpu_bind.c and the client stubs all
    use this macro instead of writing the literal out again. */

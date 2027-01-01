@@ -38,6 +38,16 @@ hdr "1. environment detection"
 D="$WORK/detect"; mkcopy "$D"; cd "$D"
 OUT=$(./make.py --yes --dry-run 2>&1)
 
+if command -v python2.7 >/dev/null 2>&1; then
+  PY2_OUT=$(python2.7 ./make.py --help 2>&1)
+  PY2_RC=$?
+  if [ "$PY2_RC" -ne 0 ] && echo "$PY2_OUT" | grep -q 'requires Python 3'; then
+    ok "make.py rejects Python 2.7 with a clear error"
+  else
+    no "make.py did not reject Python 2.7 (rc=$PY2_RC)" "$PY2_OUT"
+  fi
+fi
+
 echo "$OUT" | grep -q 'CPU topology' && ok "CPU topology reported" \
   || no "CPU topology missing" "$OUT"
 echo "$OUT" | grep -qE '[0-9]+ logical CPUs' && ok "logical CPU count present" \

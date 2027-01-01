@@ -39,12 +39,12 @@ int cgroups_freeze_ok(int jobid, pid_t pid) {
 #else
   char path[256];
   snprintf(path, sizeof(path),
-           "/sys/fs/cgroup/freezer/" CGROUP_PATTERN "/freezer.state",
+           LT_CGROUP_ROOT "/freezer/" CGROUP_PATTERN "/freezer.state",
            jobid, (int)pid);
   if (access(path, F_OK) == 0)
     return 1;
   snprintf(path, sizeof(path),
-           "/sys/fs/cgroup/" CGROUP_PATTERN "/cgroup.procs",
+           LT_CGROUP_ROOT "/" CGROUP_PATTERN "/cgroup.procs",
            jobid, (int)pid);
   FILE *fp = fopen(path, "r");
   if (fp == NULL)

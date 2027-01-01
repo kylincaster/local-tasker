@@ -95,7 +95,7 @@ EOF" -L test_job sleep 10
 
 ### 首次编译：`./make.py`
 
-`./make.py` 会检查 CPU/NUMA 拓扑（有 hwloc 就用 hwloc，否则读 sysfs）、内核实际提供的 cgroups 版本，以及编译工具链。它给出编译模式和服务端配置的提案，逐项让你确认或修改（回车＝接受推荐值），然后写入 `config.ini` 和 `build-config.mk`，最后先执行 `make clean` 再执行 `make`（可用 `--no-clean` 跳过清理）。本机跑不了的模式下会直接标为不可用并说明原因。
+`./make.py` 只支持 **Python 3**（使用 Python 2.7 运行会被明确拒绝并报错）。它会检查 CPU/NUMA 拓扑（有 hwloc 就用 hwloc，否则读 sysfs）、内核实际提供的 cgroups 版本，以及编译工具链。它给出编译模式和服务端配置的提案，逐项让你确认或修改（回车＝接受推荐值），然后写入 `config.ini` 和 `build-config.mk`，最后先执行 `make clean` 再执行 `make`（可用 `--no-clean` 跳过清理）。本机跑不了的模式下会直接标为不可用并说明原因。
 
 它还会询问是否编译可选的 **MPI PID Cleaner**，**默认不启用**；非交互场景可用 `--pid-clean` / `--no-pid-clean` 指定，选择会记录在 `build-config.mk` 的 `LT_DEFAULT_PID_CLEANER` 中。
 
@@ -179,7 +179,12 @@ path =                           # 可执行文件白名单；为空则完全不
 
 可选的 `[pidclean.mpi]` 段会启动后台 MPI PID Cleaner 线程（每 60 秒扫描一次）。该功能**默认关闭**，需要在编译时显式启用：`./make.py` 会询问（默认否），也可以用 `--pid-clean` 或 `make PID_CLEANER=1` 启用；`make PID_CLEANER=0` 会将其完全编译掉。它用 `pgrep` 按 `select` 初筛，校验 Linux 组归属与 `/proc/PID/exe` 白名单，然后直接枚举 LocalTasker 作业的 `LOCALTASKER_*` cgroup 目录并读取 `cgroup.procs` 判断该进程（或其子进程）是否属于活动 Job。不属于任何 Job 的进程按 `timeout` 秒倒计时清理，清理时先子进程后父进程（先 SIGTERM 再 SIGKILL）终止整棵进程树，缓存用 `/proc/PID/stat` 的 starttime 防 PID 复用。`path` 为空时即使编译了功能也不会创建扫描线程。
 
-> **TODO：** cgroups v2 + MPI PID Cleaner 尚未测试。cgroup 归属扫描和清理路径目前只在 cgroups v1 上验证过。
+> **已验证：** cgroups v2 与 MPI PID Cleaner 已由
+> `tools/cgroups-v2-selftest.sh`（无需 root 的伪 cgroup v2 树测试）和
+> `tools/cgroups-v2-root-selftest.sh`（真实 cgroups v2 主机上以 root 运行，
+> 覆盖 PID 归属与清理、CPU 配额、cpuset 绑定、PID 获取、暂停/恢复以及崩溃重启
+> 恢复）覆盖验证。运行 root 测试前请停止生产 hub。debug 构建没有 cgroup，
+> 因此会禁用该清理线程。
 
 规则在启动时强制执行：
 

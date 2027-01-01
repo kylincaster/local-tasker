@@ -26,6 +26,7 @@ lt_log.txt
 ts_out.*
 lt_out.*
 test_job.*
+lt-v2-root-selftest.*/
 
 # IDE and tooling
 .cache/

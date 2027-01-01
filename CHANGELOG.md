@@ -4,6 +4,39 @@ All notable changes to LocalTasker.
 
 ## [Unreleased]
 
+### Changed — cgroups v2 hardening and unprivileged v2 selftest
+
+- cgroup v2 controller detection now matches whole tokens (`cpu` no longer
+  matches `cpuset`), skips controllers already enabled in `subtree_control`,
+  and verifies propagation individually.
+- v2 CPU quota ordering is explicit: `cpu.max` is written before the PID is
+  attached to `cgroup.procs`, so `execute.c` cannot fork the job before the
+  quota exists. Slot count is normalized to at least 1.
+- v2 CPU binding writes cpuset.cpus/mems with checked write results and keeps
+  PID attachment in `cgroups_v2_cpu()` (avoiding the pre-quota race); the
+  cpuset shrink guard remains enforced.
+- Debug builds now fully disable CPU binding, restart cgroup recovery, defrag
+  cgroup I/O and the MPI PID Cleaner, and `cgroups_collect_members()` reports
+  unavailable (-1) instead of an empty set. A debug server therefore cannot
+  scan, clean or misclassify a production root server's cgroups.
+- Cgroup paths are centralized through `LT_CGROUP_ROOT` (default
+  `/sys/fs/cgroup`) so tests can compile the real code against a fake tree.
+- New `tools/cgroups-v2-selftest.sh`: unprivileged fake-v2-tree test covering
+  CPU quotas, cpuset binding/shrink guard, freeze/thaw, MPI membership PID
+  collection (`cgroup.procs`), cleanup and restart recovery.
+- New `tools/cgroups-v2-root-selftest.sh`: real root/cgroups v2 end-to-end test
+  covering CPU quota, cpuset binding, PID acquisition (`-i`, JSON, `--find-by-pid`,
+  `cgroup.procs`), pause/resume via real freezer (verified by frozen CPU time),
+  paused/running job crash/restart recovery, and MPI PID Cleaner ownership and
+  cleanup. Verified on a cgroups v2 host: 51 checks, all passing.
+- Fixed a stale-socket unlink race: `local-tasker` probing an old refused socket
+  could unlink the newly bound server socket and make it unreachable; stale
+  socket removal now happens only in the server startup path. `RECONNECT` now
+  also accepts restored `PAUSE` and `ABNORMAL` jobs.
+- `make.py` now explicitly refuses Python 2.7 and only supports Python 3
+  (implementation moved to `make_impl.py`; `make.py` remains the entry point and
+  importable module).
+
 ### Added — `--clear-finished-jobs`, config.ini service name, SQLite setup hints
 
 - New separate `--clear-finished-jobs` action (distinct from the historical
@@ -114,8 +147,9 @@ All notable changes to LocalTasker.
   survive a server restart; `-M json` emits the measured fields too.
 - Missing controllers degrade to "not available" instead of failing a job.
 - `tools/resource-selftest.sh` exercises the cgroups v1 paths end to end in a
-  user namespace. The cgroups v2 paths compile but are marked unverified on
-  this v1 host.
+  user namespace. The cgroups v2 paths are verified by
+  `tools/cgroups-v2-selftest.sh` and on a real unified hierarchy by
+  `tools/cgroups-v2-root-selftest.sh`.
 
 ### Added — `make.py`: host detection, config generation, build defaults
 

@@ -176,7 +176,7 @@ gpu_memory = "0=8G,1=12G"        # 可选：每张 GPU 的显存配额（G/M，�
 [GPU.config]                     # 可选 GPU 调度配置
 GPU_ID = "0,1"                   # 省略时自动识别全部可用 NVIDIA GPU
 GPU_MEMORY_POLICY = increase     # 超额策略：increase | kill
-GPU_MONITOR_INTERVAL = 5         # 显存监控采样间隔（秒）
+GPU_MONITOR_INTERVAL = 20        # 显存监控采样间隔（秒，默认 20）
 
 [pidclean.mpi]                   # 可选的 MPI PID Cleaner
 select = "mpiexec|mpirun"        # 按进程名匹配的 pgrep 正则

@@ -187,7 +187,7 @@ gpu_memory = "0=8G,1=12G"        # optional per-GPU memory quota (G/M, inherited
 [GPU.config]                     # optional GPU scheduling configuration
 GPU_ID = "0,1"                   # omit to auto-detect all available NVIDIA GPUs
 GPU_MEMORY_POLICY = increase     # overuse policy: increase | kill
-GPU_MONITOR_INTERVAL = 5         # memory-monitor sampling interval (seconds)
+GPU_MONITOR_INTERVAL = 20        # memory-monitor sampling interval (seconds, default 20)
 
 [pidclean.mpi]                   # optional MPI PID Cleaner
 select = "mpiexec|mpirun"        # pgrep regex on process name

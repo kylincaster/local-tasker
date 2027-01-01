@@ -6,7 +6,8 @@
 #   KEEP=0 sudo ./tools/gpu-root-selftest.sh   # remove temp artifacts
 #
 # What it covers:
-#   - builds a private release GPU binary set (GPU=1, cgroups v2)
+#   - builds a private release GPU binary set (GPU=1, auto-detects cgroups
+#     v1 vs v2 from /sys/fs/cgroup; v1 exercises the devices controller)
 #   - compiles tools/gpu_probe.c (real CUDA driver API via dlopen, no nvcc)
 #   - server startup, unified MPS attempt, GPU status/detail display
 #   - cgroup GPU device isolation: a pure CPU job cannot open GPU device nodes
@@ -23,20 +24,13 @@
 #     nvidia-smi reports numeric used_memory; on WSL it reports [N/A], so that
 #     section is reported as skipped (driver limitation, not a test failure)
 #
-# TODO(cgroup-v1): the cgroup v1 devices-controller path is implemented in
-# src/gpu_cgroups.c (see the detailed checklist in its header comment) but this
-# host only exposes cgroups v2, so it cannot be tested here. On a real cgroup
-# v1 host, before relying on it:
-#   1. build with CGROUP_V2=0 GPU=1 and start the hub as root;
-#   2. verify devices/<LOCALTASKER_job_pid>/devices.deny gets "c 195:* rwm"
-#      plus scanned non-195 GPU nodes, and GPU jobs get exact devices.allow
-#      entries for shared control nodes + assigned GPU nodes (CPU jobs none);
-#   3. verify wildcard-deny followed by exact-allow semantics on that kernel,
-#      pure CPU job CUDA open denied, GPU job allowed only its cards;
-#   4. verify pause/restore, SIGKILL hub recovery and devices/<group> cleanup
-#      (and /dev/dxg on WSL);
-#   5. then extend this script with a real v1 branch instead of exiting here.
-#
+# Cgroups v1 branch: detects the mounted devices controller, builds with
+# CGROUP_V2=0 GPU=1, and runs the same end-to-end checks against real kernel
+# v1 device-cgroup enforcement: CPU jobs denied /dev/nvidia* and /dev/dxg,
+# GPU jobs limited to assigned cards, pause/resume, SIGKILL hub recovery and
+# cleanup of devices/LOCALTASKER_<jobid>_<pid>. The implementation writes exact
+# devices.deny exceptions (a wildcard deny cannot be carved out with
+# devices.allow on v1; see the note in src/gpu_cgroups.c).
 # Artifacts are kept by default in ./lt-gpu-root-selftest.XXXXXX.
 # Set LT_GPU_TEST_ALLOW_RUNNING_HUB=1 to allow an overlapping hub.
 # Exit status: 0 pass, 1 failure, 2 environment/setup error.
@@ -51,12 +45,24 @@ if [ "$(id -u)" != "0" ]; then
     echo "This test must be run as root: sudo $0" >&2
     exit 2
 fi
-if [ ! -e /sys/fs/cgroup/cgroup.controllers ]; then
-    echo "TODO(cgroup-v1): this selftest currently targets cgroups v2." >&2
-    echo "A cgroup v1 host needs the v1 devices-controller test path added" >&2
-    echo "before this script can validate it." >&2
-    exit 2
+CGROUP_V2=0
+if [ -e /sys/fs/cgroup/cgroup.controllers ]; then
+    CGROUP_V2=1
 fi
+if [ "$CGROUP_V2" = "1" ]; then
+    CG_LABEL=v2
+else
+    CG_LABEL=v1
+    if [ ! -d /sys/fs/cgroup/devices ] || [ ! -w /sys/fs/cgroup/devices ]; then
+        echo "Not a usable cgroups v1 host: /sys/fs/cgroup/devices missing or not writable." >&2
+        exit 2
+    fi
+    if [ ! -d /sys/fs/cgroup/cpu ] || [ ! -d /sys/fs/cgroup/freezer ]; then
+        echo "Cgroups v1 host is missing cpu/freezer controllers." >&2
+        exit 2
+    fi
+fi
+CGROUP_V1_CONTROLLERS="cpu freezer devices cpuacct memory cpuset"
 # sudo commonly resets PATH via secure_path, which drops /usr/lib/wsl/lib on
 # WSL even though that is where nvidia-smi lives. Add known tool directories
 # before checking (the server/make.py have their own fallbacks too).
@@ -124,6 +130,26 @@ BAD_NODE=""
 TOTAL_MIB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1 | tr -d ' ')
 GPU_COUNT=$(nvidia-smi --query-gpu=index --format=csv,noheader | grep -c .)
 
+cgroup_base_dirs() {
+    if [ "$CGROUP_V2" = "1" ]; then
+        echo /sys/fs/cgroup
+    else
+        local c
+        for c in $CGROUP_V1_CONTROLLERS; do
+            echo "/sys/fs/cgroup/$c"
+        done
+    fi
+}
+job_group_exists() { # $1 jobid
+    local j=$1 base d
+    for base in $(cgroup_base_dirs); do
+        for d in "$base/LOCALTASKER_${j}_"*; do
+            [ -d "$d" ] && return 0
+        done
+    done
+    return 1
+}
+
 hand_back_artifacts() {
     [ -e "$WORK" ] || return 0
     # Hand kept artifacts back to the invoking user so they need no sudo to
@@ -147,15 +173,18 @@ cleanup() {
     # Remove test job cgroups (tracked by the submitted job IDs) left after a
     # hard-killed hub. Never touch cgroups of jobs this test did not create.
     for j in $JOB_IDS; do
-        for d in /sys/fs/cgroup/LOCALTASKER_${j}_*; do
-            [ -d "$d" ] || continue
-            while [ -s "$d/cgroup.procs" ]; do
-                for p in $(cat "$d/cgroup.procs" 2>/dev/null); do
-                    kill -KILL "$p" 2>/dev/null || true
+        for base in $(cgroup_base_dirs); do
+            for d in "$base/LOCALTASKER_${j}_"*; do
+                [ -d "$d" ] || continue
+                for _ in $(seq 1 20); do
+                    [ -s "$d/cgroup.procs" ] || break
+                    for p in $(cat "$d/cgroup.procs" 2>/dev/null); do
+                        kill -KILL "$p" 2>/dev/null || true
+                    done
+                    sleep 0.05
                 done
-                sleep 0.05
+                rmdir "$d" 2>/dev/null || true
             done
-            rmdir "$d" 2>/dev/null || true
         done
     done
     if [ "${KEEP:-1}" = "1" ]; then
@@ -186,7 +215,7 @@ PY
 }
 
 hdr "build private release GPU binaries + CUDA probe"
-if ! make OBJDIR="$WORK/obj" GPU=1 CGROUP_V2=1 DEBUG=0 \
+if ! make OBJDIR="$WORK/obj" GPU=1 CGROUP_V2="$CGROUP_V2" DEBUG=0 \
      LT_CPU_BIND=0 PID_CLEANER=0 \
      CLIENT="$BIN/local-tasker" SERVER="$BIN/local-taskerhub" \
      >"$WORK/build.log" 2>&1; then
@@ -194,7 +223,7 @@ if ! make OBJDIR="$WORK/obj" GPU=1 CGROUP_V2=1 DEBUG=0 \
     tail -40 "$WORK/build.log"
     exit 2
 fi
-if "$BIN/local-tasker" -V | grep -q 'gpu on, release'; then
+if "$BIN/local-tasker" -V | grep -q "cgroups $CG_LABEL, cpu-bind off, gpu on, release"; then
     ok "built GPU release binaries: $("$BIN/local-tasker" -V | sed -n '2p')"
 else
     bad "binary variant wrong: $("$BIN/local-tasker" -V | head -2)"
@@ -278,11 +307,15 @@ wait_job_state() { # $1 job, $2 wanted ERE, $3 tries
     echo "$st"
     return 1
 }
-job_pid_and_cg() { # $1 job -> echo "pid cgdir"
+job_pid_and_cg() { # $1 job -> echo "pid cgdir" (devices dir on v1)
     local j=$1 info jp
     info=$("$C" -i "$j" 2>&1)
     jp=$(printf '%s\n' "$info" | sed -n 's/.*PID: \([0-9]*\).*/\1/p' | head -1)
-    printf '%s /sys/fs/cgroup/LOCALTASKER_%s_%s' "$jp" "$j" "$jp"
+    if [ "$CGROUP_V2" = "1" ]; then
+        printf '%s /sys/fs/cgroup/LOCALTASKER_%s_%s' "$jp" "$j" "$jp"
+    else
+        printf '%s /sys/fs/cgroup/devices/LOCALTASKER_%s_%s' "$jp" "$j" "$jp"
+    fi
 }
 json_field() { # $1 job $2 python expr on dict d
     "$C" -M json -J "$1" 2>/dev/null | python3 -c '
@@ -298,6 +331,9 @@ start_server && ok "GPU release hub started" \
     || { bad "hub did not start"; tail -40 "$LOG"; tail -20 "$SOCK.error" 2>/dev/null; exit 2; }
 grep -q 'gpu=on' "$SOCK.error" 2>/dev/null \
     && ok "diagnostic banner reports gpu=on" || bad "gpu=on missing from banner"
+grep -q "cgroups=$CG_LABEL" "$SOCK.error" 2>/dev/null \
+    && ok "diagnostic banner reports cgroups=$CG_LABEL" \
+    || bad "cgroups=$CG_LABEL missing from banner"
 LIST=$("$C" -l --gpu-detail 2>&1)
 echo "$LIST" | grep -q 'GPU: \[' \
     && ok "list header shows GPU status percentages" || bad "GPU status missing: $LIST"
@@ -307,6 +343,10 @@ if grep -q 'nvidia-cuda-mps-control not found' "$SOCK.error" "$LOG" 2>/dev/null;
     skip "nvidia-cuda-mps-control missing on this host; unified MPS unavailable"
 else
     ok "shared LocalTasker MPS service ensured"
+    for _ in $(seq 1 50); do
+        [ -S /tmp/localtasker-mps/control ] && break
+        sleep 0.1
+    done
 fi
 
 hdr "cgroup device isolation: pure CPU job cannot use any GPU"
@@ -314,7 +354,11 @@ CPU_OUT="$RUN/cpu_access.out"
 CPU_SCRIPT="$RUN/cpu_test.sh"
 DEV_PATHS=""
 [ -c /dev/dxg ] && DEV_PATHS="$DEV_PATHS /dev/dxg"
-for p in /dev/nvidia[0-9]* /dev/nvidiactl; do
+for p in /dev/nvidia[0-9]* /dev/nvidiactl /dev/nvidia-uvm \
+         /dev/nvidia-uvm-tools /dev/nvidia-modeset; do
+    [ -c "$p" ] && DEV_PATHS="$DEV_PATHS $p"
+done
+for p in /dev/nvidia-caps/*; do
     [ -c "$p" ] && DEV_PATHS="$DEV_PATHS $p"
 done
 [ -n "$BAD_NODE" ] && DEV_PATHS="$DEV_PATHS $BAD_NODE"
@@ -378,19 +422,19 @@ fi
 echo "cuda_rc=\$?" >> "\$OUT"
 EOF
 chmod 755 "$GPU_SCRIPT"
-GJOB=$("$C" -g "0=64M" "$GPU_SCRIPT" 64 5 2>&1 | sed -n 's/^New JobID: //p' | head -1)
+GJOB=$("$C" -g "0=512M" "$GPU_SCRIPT" 64 5 2>&1 | sed -n 's/^New JobID: //p' | head -1)
 if [ -z "$GJOB" ]; then
     bad "GPU job submission failed"
 else
     JOB_IDS="$JOB_IDS $GJOB"
-    ok "GPU job $GJOB submitted with -g 0=64M"
+    ok "GPU job $GJOB submitted with -g 0=512M"
     sleep 1.2
     STATE=$("$C" -s "$GJOB" 2>/dev/null | tr -d '\r\n')
     [ "$STATE" = "running" ] && ok "GPU job running" || bad "GPU job state '$STATE'"
     json_field "$GJOB" 'd.get("gpu_ids")' | grep -q '\[0\]' \
         && ok "JSON reports assigned GPU 0" || bad "JSON gpu_ids wrong"
-    json_field "$GJOB" 'd.get("gpu_req_mb")' | grep -q '64' \
-        && ok "JSON reports requested 64 MiB" || bad "JSON gpu_req_mb wrong"
+    json_field "$GJOB" 'd.get("gpu_req_mb")' | grep -q '512' \
+        && ok "JSON reports requested 512 MiB" || bad "JSON gpu_req_mb wrong"
     LIST=$("$C" -l 2>&1 | head -1)
     echo "$LIST" | grep -q 'GPU: \[[1-9]' \
         && ok "list GPU usage increased while CUDA job runs ($LIST)" \
@@ -402,8 +446,8 @@ else
         && ok "job PID $JPID is in cgroup.procs" || bad "PID not in cgroup"
     wait_job_state "$GJOB" '^(finished|failed)' 150 >/dev/null || bad "GPU job did not finish"
     if grep -q '^CUDA_OK devices=1' "$GPU_OUT" && \
-       grep -q 'CUDA_MPS_PINNED_DEVICE_MEM_LIMIT=0=64M' "$GPU_OUT"; then
-        ok "actual CUDA allocation succeeded on assigned GPU (64 MiB, pinned-limit env)"
+       grep -q 'CUDA_MPS_PINNED_DEVICE_MEM_LIMIT=0=512M' "$GPU_OUT"; then
+        ok "actual CUDA allocation succeeded on assigned GPU (64 MiB in 512M limit)"
     else
         bad "CUDA GPU test failed: $(cat "$GPU_OUT")"
     fi
@@ -421,6 +465,68 @@ else
     fi
 fi
 
+hdr "multi-process (MPI-like) GPU job: per-job memory aggregation"
+SINGLE_MB=$(json_field "$GJOB" 'd.get("gpu_max_mb",[0])[0]')
+python3 - "$SINGLE_MB" <<'PY' && ok "single-process GPU job records actual peak gpu_max_mb=$SINGLE_MB MiB" \
+    || bad "single-process gpu_max_mb missing/zero: '$SINGLE_MB'"
+import sys
+sys.exit(0 if float(sys.argv[1]) > 1 else 1)
+PY
+MP_OUT="$RUN/mp_gpu.out"
+MP_SCRIPT="$RUN/mp_gpu_test.sh"
+cat > "$MP_SCRIPT" <<EOF
+#!/bin/sh
+"$PROBE" cuda 64 5 > "$MP_OUT.1" 2>&1 &
+P1=\$!
+"$PROBE" cuda 64 5 > "$MP_OUT.2" 2>&1 &
+P2=\$!
+wait "\$P1"; R1=\$?
+wait "\$P2"; R2=\$?
+echo "rc1=\$R1 rc2=\$R2" > "$MP_OUT"
+cat "$MP_OUT.1" >> "$MP_OUT"
+cat "$MP_OUT.2" >> "$MP_OUT"
+EOF
+chmod 755 "$MP_SCRIPT"
+MJOB=$("$C" -g "0=1G" "$MP_SCRIPT" 2>&1 | sed -n 's/^New JobID: //p' | head -1)
+if [ -n "$MJOB" ]; then
+    JOB_IDS="$JOB_IDS $MJOB"
+    ok "multi-process GPU job $MJOB submitted (-g 0=1G)"
+    wait_job_state "$MJOB" '^running' 80 >/dev/null || bad "multi-process GPU job did not start"
+    sleep 1.5
+    read -r MPID MCG <<<"$(job_pid_and_cg "$MJOB")"
+    [ -n "$MPID" ] && [ -d "$MCG" ] && grep -qx "$MPID" "$MCG/cgroup.procs" 2>/dev/null \
+        && ok "multi-process job cgroup exists with job PID $MPID" \
+        || bad "multi-process job cgroup/PID missing: $MCG"
+    wait_job_state "$MJOB" '^(finished|failed)' 200 >/dev/null || bad "multi-process GPU job did not finish"
+    if [ "$(grep -c '^CUDA_OK devices=1' "$MP_OUT")" = "2" ] && \
+       [ "$(grep -c 'CUDA_MPS_PINNED_DEVICE_MEM_LIMIT=0=1G' "$MP_OUT")" = "2" ]; then
+        ok "both GPU processes in one job initialized CUDA concurrently"
+    else
+        bad "multi-process CUDA output wrong: $(cat "$MP_OUT")"
+    fi
+    MPEAK=$(json_field "$MJOB" 'd.get("gpu_max_mb",[0])[0]')
+    if python3 - "$SINGLE_MB" "$MPEAK" <<'PY' >"$RUN/mpcheck.out" 2>&1
+import sys
+single, multi = float(sys.argv[1]), float(sys.argv[2])
+assert single > 1, "single-process baseline missing"
+ratio = multi / single
+if not (1.5 <= ratio <= 2.5):
+    raise AssertionError("ratio %.2f (single=%.1f MiB multi=%.1f MiB)"
+                         % (ratio, single, multi))
+print("OK")
+PY
+    then
+        ok "multi-process job peak is the SUM of both process usages (single=$SINGLE_MB MiB, multi=$MPEAK MiB)"
+    else
+        bad "multi-process GPU memory aggregation wrong: $(cat "$RUN/mpcheck.out")"
+    fi
+    [ "$(json_field "$MJOB" 'd.get("gpu_over")')" = "False" ] \
+        && ok "multi-process job stays under its 1G request (gpu_over=false)" \
+        || bad "multi-process job unexpectedly flagged gpu_over"
+else
+    bad "multi-process GPU job submission failed"
+fi
+
 if [ "$GPU_COUNT" -ge 2 ]; then
     hdr "actual multi-GPU CUDA job"
     MG_OUT="$RUN/multi_gpu.out"
@@ -431,7 +537,7 @@ if [ "$GPU_COUNT" -ge 2 ]; then
 echo "cuda_rc=\$?" >> "$MG_OUT"
 EOF
     chmod 755 "$MG_SCRIPT"
-    MJOB=$("$C" -g "0=32M,1=32M" "$MG_SCRIPT" 2>&1 | sed -n 's/^New JobID: //p' | head -1)
+    MJOB=$("$C" -g "0=512M,1=512M" "$MG_SCRIPT" 2>&1 | sed -n 's/^New JobID: //p' | head -1)
     if [ -n "$MJOB" ]; then
         JOB_IDS="$JOB_IDS $MJOB"
         sleep 1.2
@@ -440,7 +546,7 @@ EOF
             || bad "multi-GPU ids=$IDS"
         wait_job_state "$MJOB" '^(finished|failed)' 150 >/dev/null || true
         grep -q '^CUDA_OK devices=2' "$MG_OUT" && \
-            grep -q 'CUDA_MPS_PINNED_DEVICE_MEM_LIMIT=0=32M,1=32M' "$MG_OUT" \
+            grep -q 'CUDA_MPS_PINNED_DEVICE_MEM_LIMIT=0=512M,1=512M' "$MG_OUT" \
             && ok "multi-GPU CUDA test saw 2 devices and both limits" \
             || bad "multi-GPU CUDA output wrong: $(cat "$MG_OUT")"
     else
@@ -448,7 +554,7 @@ EOF
     fi
 else
     hdr "multi-GPU rejection on single-GPU host"
-    OUT=$("$C" -g "0=32M,1=32M" sleep 1 2>&1 || true)
+    OUT=$("$C" -g "0=512M,1=512M" sleep 1 2>&1 || true)
     echo "$OUT" | grep -qiE 'only 1|available|2 GPUs' \
         && ok "requesting 2 GPUs on 1-GPU host rejected" \
         || bad "multi-GPU request not rejected: $OUT"
@@ -485,7 +591,7 @@ TST=$("$C" -s "$TJOB" 2>/dev/null | tr -d '\r\n')
 wait_job_state "$TJOB" '^(finished|failed)' 120 >/dev/null || true
 
 hdr "SQLite crash recovery (RUNNING + PAUSED + QUEUED GPU jobs)"
-RJOB=$("$C" -g "0=64M" "$PROBE" cuda 64 20 2>&1 \
+RJOB=$("$C" -g "0=512M" "$PROBE" cuda 64 20 2>&1 \
         | sed -n 's/^New JobID: //p' | head -1)
 JOB_IDS="$JOB_IDS $RJOB"
 sleep 1
@@ -509,6 +615,11 @@ stop_server_sigkill
 [ -d "/proc/$RPID" ] && ok "RUNNING GPU job process survives hub SIGKILL" \
     || bad "GPU job died with hub"
 [ -d "$RCG" ] && ok "GPU job cgroup survives hub SIGKILL" || bad "GPU cgroup vanished"
+if [ "$CGROUP_V2" = "0" ] && [ -d "$RCG" ]; then
+    grep -qx "$RPID" "$RCG/cgroup.procs" 2>/dev/null \
+        && ok "v1 devices cgroup retains RUNNING PID $RPID across hub SIGKILL" \
+        || bad "v1 devices cgroup lost the RUNNING PID across hub SIGKILL"
+fi
 
 # Simulate a crash between GPU-row write and Jobs-row insert: orphan row must
 # be cleaned at the next startup and must never poison a CPU job.
@@ -571,9 +682,12 @@ for j in "$RJOB" "$PAUSED" "$QJOB"; do
     [ "$ST" = "4" ] && ok "finished GPU job $j recorded state=FINISHED" \
         || bad "job $j GpuJobs final state '$ST'"
     for _ in $(seq 1 100); do
-        ls -d "/sys/fs/cgroup/LOCALTASKER_${j}_"* >/dev/null 2>&1 || break
+        job_group_exists "$j" || break
         sleep 0.05
     done
+    job_group_exists "$j" \
+        && bad "job $j cgroup left behind after cleanup" \
+        || ok "job $j cgroup removed after finish"
 done
 LIST=$("$C" -l 2>&1 | head -1)
 echo "$LIST" | grep -q 'GPU: \[0%\]' \
@@ -588,6 +702,12 @@ cat > "$HOLDS" <<EOF
 "$PROBE" cuda 256 8 > "$HOLD_OUT" 2>&1
 EOF
 chmod 755 "$HOLDS"
+OMP_MPS=0
+[ -S /tmp/localtasker-mps/control ] && OMP_MPS=1
+if [ "$OMP_MPS" = "1" ]; then
+    skip "native shared MPS is active and its pinned-memory limit prevents allocating over the request; overuse increase/kill is covered by policy/unit tests"
+    NUMERIC=0
+else
 OJOB=$("$C" -g "0=64M" "$HOLDS" 2>&1 | sed -n 's/^New JobID: //p' | head -1)
 JOB_IDS="$JOB_IDS $OJOB"
 sleep 3
@@ -598,10 +718,13 @@ NUMERIC=0
 if printf '%s\n' "$APPS" | grep -qE '^[[:space:]]*[0-9]+,[^,]*,[[:space:]]*[0-9]+'; then
     NUMERIC=1
 fi
+fi
 if [ "$NUMERIC" != "1" ]; then
-    skip "nvidia-smi used_memory is not numeric on this driver (WSL reports [N/A]); overuse increase/kill tested by unit harness, not here"
-    "$C" -k "$OJOB" >/dev/null 2>&1 || true
-    wait_job_state "$OJOB" '^(finished|failed)' 120 >/dev/null || true
+    if [ "$OMP_MPS" = "0" ]; then
+        skip "nvidia-smi used_memory is not numeric on this driver (WSL reports [N/A]); overuse increase/kill tested by unit harness, not here"
+        "$C" -k "$OJOB" >/dev/null 2>&1 || true
+        wait_job_state "$OJOB" '^(finished|failed)' 120 >/dev/null || true
+    fi
 else
     OVER=$(json_field "$OJOB" 'd.get("gpu_over")')
     ALLOC=$(json_field "$OJOB" 'd.get("gpu_alloc_mb",[0])[0]')

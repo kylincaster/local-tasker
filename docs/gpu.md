@@ -46,7 +46,7 @@ NVIDIA 后端通过 `nvidia-smi` CLI 获取设备信息（类型、物理总显�
 [GPU.config]
 GPU_ID = "0,1,2,3"          # 可选；省略时自动识别全部可用 GPU
 GPU_MEMORY_POLICY = increase # increase | kill（别名 GPU_OVERUSE_POLICY）
-GPU_MONITOR_INTERVAL = 5    # 显存监控采样间隔（秒）
+GPU_MONITOR_INTERVAL = 20   # 显存监控采样间隔（秒，默认 20）
 
 [user:root]
 slots = 10
@@ -119,8 +119,10 @@ GPU 0: NVIDIA GeForce RTX 4060 Laptop GPU | Total: 8188 MiB | Used: 64 MiB | Usa
   nvidia-smi --query-compute-apps=pid,gpu_bus_id,used_memory --format=csv,noheader,nounits
   ```
 
-- 通过 cgroups（`cgroups_collect_members()`）枚举每个 Job 的全部进程 PID，将 nvidia-smi 的 PID 关联到 Job，并按 Bus ID 映射到 GPU ID。
-- 按 Job + GPU 分别累计当前显存使用量，更新 Job 的 `cur_used` / `max_used`（不能跨 GPU 合并做配额判断）。
+- 按 `GPU_MONITOR_INTERVAL`（默认 **20 秒**）定期采样；线程只采集快照，不阻塞调度主循环。
+- 通过 cgroups（`cgroups_collect_members()`）枚举每个 Job 的全部进程 PID（cgroup.procs，包含 Job 派生的所有子进程，例如 MPI 的多个 rank），将 nvidia-smi 的 PID 关联到 Job，并按 Bus ID 映射到 GPU ID。
+- 按 `Job + GPU` 分别累计当前显存使用量：同一 Job 在同一张 GPU 上的**所有进程/MPI rank** 的 `used_memory` 相加，而不是只取其中一个进程；更新 Job 的 `cur_used` / `max_used`（不能跨 GPU 合并做配额判断）。
+- 采样到的每个进程数值归属到其所在 cgroup 的 Job；共享 MPS 服务进程本身不在 Job cgroup 内，其少量公共开销不会被计入某个 Job（各 CUDA 客户端进程的显存按 PID 正常归属并累加）。
 - 监控线程只采集并更新线程安全的快照；主线程在 server loop 的 `gpu_tick()` 中合并到 Job 结构体并执行策略，nvidia-smi 缓慢不会阻塞调度。
 - `GPU_MEMORY_POLICY = increase`：允许继续运行，将实际超额部分追加到该 Job/用户在该 GPU 上的显存占用（减少后续可用配额），完成后按追加后的额度释放。
 - `GPU_MEMORY_POLICY = kill`：直接 `SIGKILL` 终止超额 Job 的进程组，最终记录保留在 `GpuJobs` 中。
@@ -136,12 +138,16 @@ GPU 0: NVIDIA GeForce RTX 4060 Laptop GPU | Total: 8188 MiB | Used: 64 MiB | Usa
 实现方式：
 
 - **cgroup v2**（当前宿主机）：为 Job cgroup 动态生成并附加 `BPF_PROG_TYPE_CGROUP_DEVICE` eBPF 程序（直接使用 `bpf()` syscall，无 libbpf 依赖），使用 `BPF_F_ALLOW_MULTI` 保证崩溃重启后重复挂载安全；删除 cgroup 时程序自动释放。崩溃重启后 `gpu_cgroups_restore_active()` 会为恢复的 RUNNING/PAUSE/ABNORMAL 任务重新挂载策略。
-- **cgroup v1（尽力实现，待验证）**：使用 `/sys/fs/cgroup/devices` 控制器和每 Job 的 `devices/LOCALTASKER_<jobid>_<pid>` 子 cgroup：
+- **cgroup v1**：使用 `/sys/fs/cgroup/devices` 控制器和每 Job 的 `devices/LOCALTASKER_<jobid>_<pid>` 子 cgroup：
   - 在创建 CPU/accounting/freezer 子 cgroup 之前先把 Job PID 放入 devices 子 cgroup（此时子进程还在等待 freezer 文件，尚未 exec 用户命令），因此其他控制器创建失败也不会导致 Job 在无 GPU 限制下运行。
-  - 对每个 Job 写入 `devices.deny`：`c 195:* rwm`（覆盖所有 NVIDIA 设备节点）以及扫描到的非 195 GPU 节点（如 `/dev/dxg`）；GPU Job 再按分配结果写入 `devices.allow` 精确放行共享控制节点（`nvidiactl`、`nvidia-modeset`、`nvidia-uvm*`、`nvidia-caps/*`、`dxg`）和分配给它的 `/dev/nvidia<id>`。纯 CPU Job 不写任何 allow。
+  - 按内核 v1 devices 控制器语义写**精确 deny 规则**（默认继承 allow-all 时，`devices.deny` 添加 deny 例外，而 `devices.allow` 只能删除 type/major/minor 完全相同的例外条目；因此 `c 195:* rwm` 通配 deny 无法再被 `c 195:0 rwm` 精确 allow 挖开，通配条目会一直保留）。实现改为：
+    - 对 NVIDIA major `195` 的 minor `0..255` 逐个判断：GPU Job 跳过分配给它的 GPU minor 以及共享控制 minor `254`（`nvidia-modeset`）/`255`（`nvidiactl`），其余全部写 `devices.deny`；纯 CPU Job 全部拒绝。
+    - 对扫描到的非 195 GPU 节点（`nvidia-uvm*`、`nvidia-caps/*`、`/dev/dxg` 等）写精确 deny，除非该 Job 的策略允许（GPU Job 的共享控制节点跳过拒绝）。
+    - 不再依赖 `devices.allow` 写入；精确 deny 条目同样兼容父 cgroup 处于 default-deny 的情况（此时 `devices.deny` 删除匹配的继承 allow 条目）。
+  - `nvidia-caps` 能力节点（`/dev/nvidia-caps/nvidia-capN`，basename 不是 `nvidia-caps*`）按完整路径识别为共享控制节点，GPU Job 不再误拒绝它们，CUDA 初始化可以使用 uvm/caps 节点。
   - 每次 attach 前重新扫描 `/dev`，使启动后新增的 `nvidia-uvm`、`nvidia-caps` 节点也能进入策略；attach 使用非 `O_APPEND` 的 cgroup 命令写入，并在写规则失败时拒绝继续、记录告警。
-  - Job 完成后删除 devices 子 cgroup（EBUSY 重试并记录告警）；服务端崩溃重启时保留存活 PID 的子 cgroup，若该组已包含当前 PID 则保留原有规则（避免重写 deny/allow 时短暂断开运行中的 GPU Job），否则按恢复后的 Job 分配重新写入规则；`gpu_cgroups_cleanup_all()` 清理 PID 已不存在的遗留 devices 子 cgroup。
-  - **TODO(cgroup-v1)**：以上 v1 路径在本机（仅 cgroups v2）无法实测，尚未在真实 cgroup v1 主机上验证，尤其是通配 deny + 精确 allow 语义、`nvidia-uvm` 动态设备号以及 cleanup/崩溃恢复流程。后续在 v1 服务器上按 `src/gpu_cgroups.c` 头部注释和 `tools/gpu-root-selftest.sh` 中的 TODO 清单验证后，再把结果更新到这里。
+  - Job 完成后删除 devices 子 cgroup（EBUSY 重试并记录告警）；暂停/恢复保留 devices 子 cgroup 与规则；服务端崩溃重启时保留存活 PID 的子 cgroup，若该组已包含当前 PID 则保留原有规则（避免重写 deny 时短暂断开运行中的 GPU Job），否则按恢复后的 Job 分配重新写入规则；`gpu_cgroups_cleanup_all()` 清理 PID 已不存在的遗留 devices 子 cgroup。
+  - 验证：`tools/gpu-v1-selftest.sh`（非 root，user namespace 内用真实 v1 二进制 + 模拟 cgroup 文件）验证 GPU 调度、CUDA 分配、deny 规则集合、暂停/恢复、崩溃恢复与清理；`tools/gpu-root-selftest.sh` 自动识别 v1/v2 并包含真实 root v1 devices 控制器端到端分支（真实内核拒绝 `/dev/nvidia*`、`/dev/dxg`、合成 `195:1` 等），在 v1 root 主机上运行 `sudo ./tools/gpu-root-selftest.sh` 完成内核强制语义验证。
 
 ## 8. SQLite 持久化与崩溃恢复
 
@@ -167,15 +173,22 @@ GPU 记录。已验证 `SIGKILL` 服务端后，RUNNING / PAUSED / QUEUED 的 GP
 
 ## 9. 测试
 
-- `tools/gpu-root-selftest.sh`（需要 root/sudo，cgroups v2）：
+- `tools/gpu-root-selftest.sh`（需要 root/sudo，自动识别 cgroups v2 / v1）：
   - 私有构建 GPU release 二进制、编译 `tools/gpu_probe.c`、启动临时服务端（独立 socket/config/DB）；
   - 验证纯 CPU 任务被 cgroup 拒绝打开 GPU 设备且 CUDA 初始化失败；
   - 用真实 CUDA 驱动 API 运行 GPU 任务（分配显存、校验可见设备与 MPS pinned limit 环境变量）；
   - 验证 GPU 任务只能打开分配到的 GPU，无法打开 synthetic 其他 GPU 节点 `195:1`；
   - 验证多 GPU（双卡主机）或单卡拒绝双 GPU 申请；
+  - 验证多进程（MPI-like）同一 Job 的多个 CUDA 进程显存累加记录；
   - 验证暂停保留配额、GPU 任务超时豁免；
   - 验证 `SIGKILL` 崩溃恢复及孤儿行清理；
-  - 在 `nvidia-smi` 返回数值显存时验证 `increase` / `kill` 实际超额策略（WSL 返回 `[N/A]` 时明确 skip）。
+  - 在 `nvidia-smi` 返回数值显存且未启用原生共享 MPS 时验证 `increase` / `kill` 实际超额策略（WSL 返回 `[N/A]`、或原生 MPS 的 pinned-memory limit 已阻止超额分配时明确 skip）。
+- `tools/gpu-v1-selftest.sh`（非 root，user namespace + tmpfs `/sys/fs/cgroup` + cgroup 文件模拟器）：
+  - 用 `CGROUP_V2=0 GPU=1` 构建真实 release 二进制，实际跑 GPU 调度与 CUDA 分配；
+  - 检查 CPU/GPU Job 的 devices cgroup 创建、PID 归属、精确 deny 规则集合（含 195:0..255、uvm/caps/dxg）、无 allow 写入；
+  - 验证多进程（MPI-like）同一 Job 的多个 CUDA 进程显存按 `Job + GPU` 累加（峰值约为单进程两倍），以及单进程实际峰值记录；
+  - 验证暂停/恢复保留规则、清理删除 devices 子 cgroup、SIGKILL 崩溃恢复保留运行中规则并清理遗留死组；
+  - 说明：模拟器不执行内核设备拒绝，真实内核强制由 `tools/gpu-root-selftest.sh` v1 分支验证。
 - `tools/gpu_probe.c`：实际 CUDA 驱动探针（`dlopen("libcuda.so.1")`，无需 `nvcc`/CUDA 头文件）：
   `gpu_probe open <device>` 测试设备访问；`gpu_probe cuda <MiB> <seconds>` 实际分配并保持显存。
 - 非 root 调试通道（`make DEBUG=1`）可用 `tools/debug-selftest.sh` 和
@@ -185,3 +198,4 @@ GPU 记录。已验证 `SIGKILL` 服务端后，RUNNING / PAUSED / QUEUED 的 GP
 
 - WSL 默认驱动通常没有 `nvidia-cuda-mps-control`，服务端会告警并降级，实际 CUDA 任务仍可运行。
 - WSL `nvidia-smi` 的 `used_memory` 为 `[N/A]`，无法在 WSL 上验证真实显存超额策略；逻辑由独立测试桩覆盖，原生 Linux 驱动可由 root 测试脚本实测。
+- 原生 NVIDIA 驱动启用共享 MPS 时，`CUDA_MPS_PINNED_DEVICE_MEM_LIMIT` 会真实限制每卡显存：过小的 pinned limit（例如 64M）可能不足以创建 CUDA 上下文（`cuCtxCreate` 失败），测试用 512M 的请求验证 CUDA 分配；同时 pinned limit 会阻止请求外超额分配，因此这类主机上 root 测试会跳过真实超额 increase/kill 段。

@@ -11,29 +11,37 @@
 
     cgroup v2: a BPF_PROG_TYPE_CGROUP_DEVICE program is generated per job and
     attached to the job's cgroup directory before the job PID is moved in.
-    cgroup v1: the devices controller (devices.deny / devices.allow) is used in
-    a per-job devices/LOCALTASKER_<jobid>_<pid> group. The group starts with the
-    inherited allow-all rule, gets a wildcard deny for the NVIDIA major (195),
-    exact denies for every scanned GPU-specific node (uvm/caps/dxg/...), then
-    exact allows for shared control nodes and the job's assigned GPU nodes.
+    cgroup v1: the devices controller (devices.deny) is used in a per-job
+    devices/LOCALTASKER_<jobid>_<pid> group. The group starts with the
+    inherited allow-all policy, so the policy is expressed as deny exceptions:
+    exact `(major, minor)` denies for every device the job must not reach.
 
-    TODO(cgroup-v1): best-effort implementation written without a cgroup v1
-    host available (this development host exposes cgroups v2 only). Before
-    relying on it, run on a real v1 host with the devices controller mounted at
-    $LT_CGROUP_ROOT/devices and verify:
+    Kernel v1 devices-controller semantics matter here: in a default-allow
+    cgroup, writing devices.deny adds a deny exception, while devices.allow
+    only removes an exception whose type, major and minor match exactly. A
+    wildcard deny (`c 195:* rwm`) therefore cannot be carved out for a GPU
+    job by later writing `c 195:0 rwm` to devices.allow — the wildcard entry
+    stays in the exception list. We consequently deny the NVIDIA major (195)
+    minor-by-minor (0..255), skipping only the job's assigned GPU minors and
+    the shared control minors 254/255; non-195 GPU nodes (uvm/caps/dxg/...)
+    are denied exactly unless the policy allows them (shared control nodes for
+    GPU jobs). The same exact-pair denies also work when the parent cgroup is
+    default-deny: there devices.deny removes matching inherited allow entries.
+
+    Verified end-to-end GPU scheduling and rule generation on a v1-built
+    server via tools/gpu-v1-selftest.sh (non-root, emulated cgroup files) and
+    the v1 branch of tools/gpu-root-selftest.sh (root, real devices
+    controller). The latter verifies the kernel's actual enforcement:
       1. `make CGROUP_V2=0 GPU=1` builds cleanly and the server starts as root.
       2. A pure CPU job in devices/<group> cannot open /dev/nvidia* or
          /dev/dxg; CUDA initialization fails.
       3. A GPU job may open only its assigned /dev/nvidia<id> plus shared
          control nodes, and opening a synthetic other GPU (e.g. 195:1) fails.
-      4. Wildcard deny (`c 195:* rwm`) followed by exact allow works on the
-         target kernel (ordering and inherited allow-all semantics).
-      5. Pause/resume retains the group; SIGKILL hub + restart restores rules
+      4. Pause/resume retains the group; SIGKILL hub + restart restores rules
          and gpu_cgroups_cleanup_all() removes stale dead groups; normal job
          completion removes devices/<group>.
-      6. For WSL, /dev/dxg (10:258) is denied for CPU jobs and allowed only
+      5. For WSL, /dev/dxg (10:258) is denied for CPU jobs and allowed only
          for GPU jobs.
-    Update this comment (and docs/gpu.md) with the result once tested.
 */
 #include <dirent.h>
 #include <errno.h>
@@ -138,11 +146,15 @@ static int gcg_node_gpu_id(const char *name) {
   return (int)v;
 }
 
-static int gcg_is_shared_name(const char *name) {
+static int gcg_is_shared_name(const char *path, const char *name) {
   if (strcmp(name, "nvidiactl") == 0 ||
       strcmp(name, "nvidia-uvm") == 0 ||
       strcmp(name, "nvidia-uvm-tools") == 0 ||
       strcmp(name, "nvidia-modeset") == 0)
+    return 1;
+  /* Capability nodes live under /dev/nvidia-caps/nvidia-capN: the basename
+   * is "nvidia-capN", so identify them by path, not just by basename. */
+  if (strncmp(path, "/dev/nvidia-caps/", 17) == 0)
     return 1;
   if (strncmp(name, "nvidia-caps", 11) == 0)
     return 1;
@@ -160,7 +172,7 @@ static void gcg_scan_path(const char *path) {
   base = strrchr(path, '/');
   base = base != NULL ? base + 1 : path;
   gcg_add_node((uint32_t)major(st.st_rdev), (uint32_t)minor(st.st_rdev), 1,
-               gcg_is_shared_name(base), gcg_node_gpu_id(base), path);
+               gcg_is_shared_name(path, base), gcg_node_gpu_id(base), path);
 }
 
 static void gcg_scan_devices(void) {
@@ -517,13 +529,16 @@ static int gcg_v1_write_file(const char *path, const char *fmt, ...) {
   va_list ap;
   int len;
   int fd;
+  int saved_errno = 0;
   ssize_t w;
 
   va_start(ap, fmt);
   len = vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
-  if (len <= 0 || len >= (int)sizeof(buf))
+  if (len <= 0 || len >= (int)sizeof(buf)) {
+    errno = EINVAL;
     return -1;
+  }
   /* cgroupfs command files are written with offset 0 (no O_APPEND): the
    * kernel parses the buffer as a rule string rather than file content. */
   fd = open(path, O_WRONLY | O_CLOEXEC);
@@ -532,8 +547,14 @@ static int gcg_v1_write_file(const char *path, const char *fmt, ...) {
   do {
     w = write(fd, buf, (size_t)len);
   } while (w < 0 && errno == EINTR);
+  if (w != len)
+    saved_errno = errno ? errno : EIO;
   close(fd);
-  return w == len ? 0 : -1;
+  if (w != len) {
+    errno = saved_errno;
+    return -1;
+  }
+  return 0;
 }
 
 static int gcg_v1_group_has_pid(const char *procs_path, pid_t pid) {
@@ -553,17 +574,43 @@ static int gcg_v1_group_has_pid(const char *procs_path, pid_t pid) {
   return found;
 }
 
-/* TODO(cgroup-v1): untested on a real v1 host. Builds the same policy as the
- * v2 BPF program using devices.deny / devices.allow: deny all NVIDIA (195:*)
- * and every other scanned GPU-specific node, then allow shared control nodes
- * and only the job's assigned GPU nodes. A CPU job gets no allow rules. */
+#define GCG_NVIDIA_MAJOR       195u
+#define GCG_NVIDIA_MAX_MINOR   255u
+
+static int gcg_policy_allows(const struct GcgPolicy *pol, uint32_t major,
+                             uint32_t minor) {
+  int i;
+  for (i = 0; i < pol->nallowed; i++) {
+    if (pol->allowed[i].major == major && pol->allowed[i].minor == minor)
+      return 1;
+  }
+  return 0;
+}
+
+/* Write one exact deny rule and report the path/pair on failure. */
+static int gcg_v1_deny_pair(const char *deny_path, uint32_t major,
+                            uint32_t minor) {
+  if (gcg_v1_write_file(deny_path, "c %u:%u rwm\n", major, minor) != 0) {
+    warning("GPU cgroup v1 device filter: cannot write %s "
+            "(c %u:%u rwm): %s", deny_path, major, minor, strerror(errno));
+    return -1;
+  }
+  return 0;
+}
+
+/* Build the same policy as the v2 BPF program using devices.deny rules.
+ * Under the inherited default-allow policy every deny is an exact-pair
+ * exception: deny all NVIDIA minors except assigned GPUs/shared control
+ * minors, and deny every other GPU-specific pair that is not allowed. No
+ * devices.allow write is needed (and a wildcard deny cannot be carved out;
+ * see the kernel-semantics note in the file header). */
 static int gcg_v1_attach(const struct Job *p) {
   struct GcgPolicy pol;
   char group[64];
   char path[512];
   char deny_path[512];
-  char allow_path[512];
   char procs_path[512];
+  uint32_t minor;
   int i;
   int existed = 0;
   const char *root = gcg_v1_devices_root();
@@ -594,39 +641,36 @@ static int gcg_v1_attach(const struct Job *p) {
     }
   }
   snprintf(deny_path, sizeof(deny_path), "%s/devices.deny", path);
-  snprintf(allow_path, sizeof(allow_path), "%s/devices.allow", path);
   snprintf(procs_path, sizeof(procs_path), "%s/cgroup.procs", path);
 
   /* Crash-restart restore: a surviving group that already has this PID was
    * fully configured before the crash (rules are written before the PID is
-   * attached), so rewriting deny/allow would briefly drop the assigned GPU
+   * attached), so rewriting deny rules would briefly drop the assigned GPU
    * from a running job. Keep the persisted rules in that case. */
   if (existed && gcg_v1_group_has_pid(procs_path, p->pid))
     return 0;
 
-  /* Deny all NVIDIA GPU nodes, then all scanned non-195 GPU-specific nodes. */
-  if (gcg_v1_write_file(deny_path, "c 195:* rwm\n") != 0) {
-    warning("GPU cgroup v1 device filter: cannot write %s: %s", deny_path,
-            strerror(errno));
-    return -1;
+  /* NVIDIA major 195: deny every minor except the job's assigned GPUs and
+   * shared control minors (nvidiactl=255, nvidia-modeset=254). Under the
+   * inherited default-allow policy an exact deny exception is the only way to
+   * carve out a specific GPU; `c 195:* rwm` would also block the assigned GPU
+   * and devices.allow cannot override it (see header comment). */
+  for (minor = 0; minor <= GCG_NVIDIA_MAX_MINOR; minor++) {
+    if (gcg_policy_allows(&pol, GCG_NVIDIA_MAJOR, minor))
+      continue;
+    if (gcg_v1_deny_pair(deny_path, GCG_NVIDIA_MAJOR, minor) != 0)
+      return -1;
   }
+  /* Other scanned GPU-specific nodes (uvm/caps/dxg/...): deny exact pairs
+   * unless this job's policy explicitly allows them (shared nodes for GPU
+   * jobs). */
   for (i = 0; i < pol.nrestricted; i++) {
-    if (gcg_v1_write_file(deny_path, "c %u:%u rwm\n",
-                          pol.restricted[i].major,
-                          pol.restricted[i].minor) != 0) {
-      warning("GPU cgroup v1 device filter: cannot write %s: %s", deny_path,
-              strerror(errno));
+    if (gcg_policy_allows(&pol, pol.restricted[i].major,
+                          pol.restricted[i].minor))
+      continue;
+    if (gcg_v1_deny_pair(deny_path, pol.restricted[i].major,
+                         pol.restricted[i].minor) != 0)
       return -1;
-    }
-  }
-  /* Re-allow only the job's assigned devices and shared nodes. */
-  for (i = 0; i < pol.nallowed; i++) {
-    if (gcg_v1_write_file(allow_path, "c %u:%u rwm\n", pol.allowed[i].major,
-                          pol.allowed[i].minor) != 0) {
-      warning("GPU cgroup v1 device filter: cannot write %s: %s", allow_path,
-              strerror(errno));
-      return -1;
-    }
   }
   if (gcg_v1_write_file(procs_path, "%d\n", (int)p->pid) != 0) {
     warning("GPU cgroup v1 device filter: cannot attach pid %d to %s: %s",

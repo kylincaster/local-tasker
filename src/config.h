@@ -26,7 +26,7 @@
 #define PIDCLEAN_GROUP_MAX USER_LIMIT_NAME_MAX
 #define CONFIG_GPU_MEM_MAX 1024
 #define CONFIG_GPU_ID_MAX 256
-#define DEFAULT_GPU_MONITOR_INTERVAL 5
+#define DEFAULT_GPU_MONITOR_INTERVAL 20
 
 /* Effective [global] settings after parsing and validation. */
 struct LtGlobalConfig {

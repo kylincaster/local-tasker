@@ -131,7 +131,9 @@ OUT=$(./make.py --yes --dry-run 2>&1)
 echo "$OUT" | grep -q 'LT_SLOTS=24' && ok "inline comment stripped when reading" \
   || no "inline comment not handled" "$(echo "$OUT" | grep -i lt_slots)"
 
-# 2d. an existing valid config is not rewritten
+# 2d. an existing valid config is not rewritten once its optional sections
+# match the chosen build options (the first run may comment/uncomment them).
+./make.py --yes --no-make >/dev/null 2>&1
 BEFORE=$(md5sum config.ini | cut -d' ' -f1)
 ./make.py --yes --no-make >/dev/null 2>&1
 AFTER=$(md5sum config.ini | cut -d' ' -f1)
@@ -226,6 +228,61 @@ PY
 grep -q 'LT_RSS_INTERVAL = 5' /tmp/misplaced-patched.ini \
   && ok "misplaced global key moved into [global]" \
   || no "misplaced global key not moved"
+
+# 2g. optional sections reflect the build choices, without duplicate blocks.
+python3 - <<'PY'
+import importlib.util, pathlib, tempfile
+spec = importlib.util.spec_from_file_location("mk", "make.py")
+mk = importlib.util.module_from_spec(spec); spec.loader.exec_module(mk)
+cpu = mk.Detected(available=True, logical=4, physical=2, numa_nodes=1, smt=False)
+gpu = mk.Detected(available=True, devices=[mk.Detected(index=0)])
+glob = mk.propose_global_config(cpu, "release")
+users = mk.propose_users(cpu, "release")
+tmp = pathlib.Path(tempfile.mkdtemp())
+cfg = tmp / "config.ini"
+for gpu_on in (False, True):
+    for pid_on in (False, True):
+        ini = mk.render_config_ini(glob, users, cpu, gpu=gpu,
+                                   gpu_enabled=gpu_on, pid_cleaner=pid_on)
+        assert ("\n[GPU.config]\n" in ini) == gpu_on, ini
+        assert ("\n[pidclean.mpi]\n" in ini) == pid_on, ini
+        if not gpu_on:
+            assert "GPU.config" not in ini, ini
+        else:
+            assert ini.count("GPU.config") == 1, ini
+            assert "GPU_MONITOR_INTERVAL = 20" in ini, ini
+            assert ini.index("[GPU.config]") < ini.index("[user:root]"), ini
+        if not pid_on:
+            assert "pidclean.mpi" not in ini, ini
+        else:
+            assert ini.count("pidclean.mpi") == 1, ini
+            assert ini.index("[pidclean.mpi]") < ini.index("[user:root]"), ini
+        if gpu_on and pid_on:
+            assert ini.index("[GPU.config]") < ini.index("[pidclean.mpi]"), ini
+        cfg.write_text(ini)
+        mk.parse_config(cfg)
+        again = mk.patch_config_ini(ini, glob, users, gpu=gpu,
+                                    gpu_enabled=gpu_on, pid_cleaner=pid_on)
+        assert again == ini, again
+        toggled = mk.patch_config_ini(ini, glob, users, gpu=gpu,
+                                      gpu_enabled=not gpu_on,
+                                      pid_cleaner=not pid_on)
+        assert ("\n[GPU.config]\n" in toggled) == (not gpu_on), toggled
+        assert ("\n[pidclean.mpi]\n" in toggled) == (not pid_on), toggled
+        if gpu_on and pid_on:
+            # Disabling both deletes the sections outright, comments included.
+            assert "GPU.config" not in toggled and "pidclean.mpi" not in toggled
+            assert "GPU scheduling" not in toggled
+            assert "MPI PID Cleaner" not in toggled
+        cfg.write_text(toggled)
+        mk.parse_config(cfg)
+print("ok")
+PY
+if [ $? -eq 0 ]; then
+  ok "optional GPU/pidclean sections follow build choices and toggle cleanly"
+else
+  no "optional GPU/pidclean section handling wrong"
+fi
 
 ############################################################################
 hdr "3. build-config.mk generation"

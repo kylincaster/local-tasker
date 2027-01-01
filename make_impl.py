@@ -1094,9 +1094,7 @@ def describe_mode(key: str, cpu: Detected, cg: Detected, tc: Detected,
 def read_build_config(path: Path) -> dict[str, str]:
     """Read the values make.py previously recorded in build-config.mk.
 
-    The topology choice and PID Cleaner choice are needed here: the topology
-    must survive a re-run, and the PID Cleaner's previous state is the default
-    for the next confirmation (first run defaults to off).
+    The topology choice is needed here: it must survive a re-run.
     """
     values: dict[str, str] = {}
     if not path.is_file():
@@ -1210,10 +1208,65 @@ def quote_config_string(value: str) -> str:
     return f'"{text}"'
 
 
+def gpu_section_lines(gpu: Detected | None, gpu_enabled: bool) -> list[str]:
+    """Render the optional GPU section; empty when GPU support is disabled."""
+    if not gpu_enabled:
+        return []
+    lines = [
+        "# ---- GPU scheduling (optional) --------------------------------------------",
+        "# Optional GPU settings. GPU_ID is a comma-separated list of LocalTasker",
+        "# GPU IDs; omit it to auto-detect all available NVIDIA GPUs. Quotes are",
+        "# optional. GPU_MEMORY_POLICY is increase (allow overage and charge it) or",
+        "# kill (terminate the job). GPU_MONITOR_INTERVAL is seconds between memory",
+        "# samples (default: 20).",
+    ]
+    gpu_ids = []
+    if gpu is not None and gpu.available:
+        gpu_ids = [str(dev.index) for dev in gpu.devices]
+    body = ["[GPU.config]"]
+    if gpu_ids:
+        body.append(f'GPU_ID = "{",".join(gpu_ids)}"')
+    else:
+        # No GPU detected (forced build): keep the auto-detect decision visible.
+        body.append("GPU_MEMORY_POLICY = increase")
+        body.append("GPU_MONITOR_INTERVAL = 20")
+        if gpu is not None:
+            body.append(f"# GPU_ID omitted: no NVIDIA GPU detected ({gpu.reason})")
+        else:
+            body.append('# GPU_ID = "0"')
+        return lines + body
+    body += [
+        "GPU_MEMORY_POLICY = increase",
+        "GPU_MONITOR_INTERVAL = 20",
+    ]
+    return lines + body
+
+
+def pidclean_section_lines(pid_cleaner: bool) -> list[str]:
+    """Render the optional MPI PID Cleaner section; empty when disabled."""
+    if not pid_cleaner:
+        return []
+    return [
+        "# ---- MPI PID Cleaner (optional) --------------------------------------------",
+        "# Optional background scanner for MPI launcher processes. It scans",
+        "# processes matching select= (pgrep regex) whose owner belongs to group=,",
+        "# whose executable matches path=, verifies via LocalTasker cgroups that",
+        "# they belong to a job, and cleans up unowned process trees after",
+        "# timeout= seconds. An empty path list disables the cleaner at runtime.",
+        "[pidclean.mpi]",
+        'select = "mpiexec|mpirun"',
+        "timeout = 300",
+        "group = students",
+        "path =",
+        "    /opt/intel/oneapi/mpi/2021.6.0/bin/mpiexec.hydra",
+    ]
+
+
 def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
                       cpu: Detected,
                       gpu: Detected | None = None,
-                      gpu_enabled: bool | None = None) -> str:
+                      gpu_enabled: bool | None = None,
+                      pid_cleaner: bool = False) -> str:
     def comment(key: str) -> str:
         return {
             "LT_SERVICE_NAME": "Service name shown in the job-list header "
@@ -1249,8 +1302,17 @@ def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
         lines.append(f"# {comment(key)}")
         lines.append(f"{key} = {glob[key]}")
         lines.append("")
+    if gpu_enabled is None:
+        gpu_enabled = bool(gpu is not None and gpu.available)
+    gpu_block = gpu_section_lines(gpu, gpu_enabled)
+    if gpu_block:
+        lines += gpu_block
+        lines.append("")
+    pid_block = pidclean_section_lines(pid_cleaner)
+    if pid_block:
+        lines += pid_block
+        lines.append("")
     lines += [
-        "",
         "# [user:root] is required. It holds root's own limits AND is the default",
         "# template for every user without an explicit [user:NAME] section.",
         "# A user value above the matching global cap is clamped to it.",
@@ -1283,50 +1345,139 @@ def render_config_ini(glob: dict[str, str], users: dict[str, dict[str, str]],
             lines.append(f"credential = {values['credential']}")
         if "gpu_memory" in values:
             lines.append(f"gpu_memory = {quote_config_string(values['gpu_memory'])}")
-    gpu_ids = []
-    if gpu is not None and gpu.available:
-        gpu_ids = [str(dev.index) for dev in gpu.devices]
-    lines += [
-        "",
-        "# ---- GPU scheduling (optional) --------------------------------------------",
-        "# [GPU.config] is optional. GPU_ID is a comma-separated list of LocalTasker",
-        "# GPU IDs; omit it to auto-detect all available NVIDIA GPUs. Quotes are",
-        "# optional. GPU_MEMORY_POLICY is increase (allow overage and charge it) or",
-        "# kill (terminate the job). GPU_MONITOR_INTERVAL is seconds between memory",
-        "# samples (default: 5).",
-        "[GPU.config]",
-    ]
-    if gpu_ids:
-        lines.append(f'GPU_ID = "{",".join(gpu_ids)}"')
-    elif gpu is not None and not gpu.available:
-        lines.append(f"# GPU_ID omitted: no NVIDIA GPU detected ({gpu.reason})")
-    else:
-        lines.append('# GPU_ID = "0"')
-    lines += [
-        "GPU_MEMORY_POLICY = increase",
-        "GPU_MONITOR_INTERVAL = 5",
-    ]
-    lines += [
-        "",
-        '# [pidclean.mpi] (optional) is the MPI PID Cleaner. It scans processes',
-        '# matching select= (pgrep regex) whose owner belongs to group= and whose',
-        '# executable matches path=, verifies via LocalTasker cgroups that they',
-        '# belong to a job, and cleans up unowned process trees after timeout=',
-        '# seconds. An empty path list disables the cleaner at runtime.',
-        '#',
-        '# [pidclean.mpi]',
-        '# select = "mpiexec|mpirun"',
-        '# timeout = 300',
-        '# group = students',
-        '# path =',
-        '#     /opt/intel/oneapi/mpi/2021.6.0/bin/mpiexec.hydra',
-    ]
     lines.append("")
     return "\n".join(lines)
 
 
+def _active_section_start(lines: list[str], name: str) -> int | None:
+    target = f"[{name}]"
+    for pos, line in enumerate(lines):
+        if line.strip() == target:
+            return pos
+    return None
+
+
+def _commented_section_start(lines: list[str], name: str) -> int | None:
+    pattern = re.compile(r"#\s*\[" + re.escape(name) + r"\]")
+    for pos, line in enumerate(lines):
+        if pattern.fullmatch(line.strip()):
+            return pos
+    return None
+
+
+def _section_block_range(lines: list[str], name: str) -> tuple[int, int] | None:
+    """Range of an optional section block, including its leading doc comment."""
+    header = None
+    active = _active_section_start(lines, name)
+    if active is not None:
+        header = active
+    else:
+        header = _commented_section_start(lines, name)
+    if header is None:
+        return None
+    start = header
+    while start > 0 and lines[start - 1].strip().startswith("#"):
+        start -= 1
+    if active is not None:
+        end = active + 1
+        while end < len(lines):
+            stripped = lines[end].strip()
+            if not stripped or stripped.startswith("[") \
+                    or stripped.startswith("# ----"):
+                break
+            end += 1
+    else:
+        end = header + 1
+        while end < len(lines):
+            raw = lines[end]
+            stripped = raw.strip()
+            if not stripped or not stripped.startswith("#") \
+                    or stripped.startswith("# ----"):
+                break
+            content = re.sub(r"^(\s*)#\s?", r"\1", raw, count=1)
+            cstrip = content.strip()
+            if "=" not in cstrip \
+                    and not re.match(r"^\s*#\s{2,}\S", raw):
+                break
+            end += 1
+    return start, end
+
+
+def _uncomment_section(lines: list[str], name: str) -> bool:
+    """Activate a commented-out optional section, restoring its key lines."""
+    start = _commented_section_start(lines, name)
+    if start is None:
+        return False
+    lines[start] = re.sub(r"^(\s*)#\s?", r"\1", lines[start], count=1)
+    idx = start + 1
+    while idx < len(lines):
+        raw = lines[idx]
+        stripped = raw.strip()
+        if not stripped or not stripped.startswith("#"):
+            break
+        content = re.sub(r"^(\s*)#\s?", r"\1", raw, count=1)
+        cstrip = content.strip()
+        if "=" not in cstrip and not re.match(r"^\s*#\s{2,}\S", raw):
+            break
+        lines[idx] = content
+        idx += 1
+    return True
+
+
+def _delete_block(lines: list[str], start: int, end: int) -> None:
+    del lines[start:end]
+    if 0 < start < len(lines) and not lines[start - 1].strip() \
+            and not lines[start].strip():
+        del lines[start]
+
+
+def _normalize_optional_sections(lines: list[str],
+                                  gpu_block: list[str],
+                                  pid_block: list[str]) -> None:
+    """Keep only enabled optional sections, placed before the first user section.
+
+    Disabled features are deleted outright (no commented-out block is left in
+    the file). Existing enabled settings are preserved verbatim, just moved so
+    both optional sections precede the user sections.
+    """
+    blocks: list[list[str]] = []
+    for name, enabled, generated in (
+            ("GPU.config", bool(gpu_block), gpu_block),
+            ("pidclean.mpi", bool(pid_block), pid_block)):
+        found = _section_block_range(lines, name)
+        if found is not None:
+            start, end = found
+            existing = list(lines[start:end])
+            if enabled:
+                if _commented_section_start(existing, name) is not None:
+                    _uncomment_section(existing, name)
+                blocks.append(existing)
+            _delete_block(lines, start, end)
+        elif enabled:
+            blocks.append(list(generated))
+
+    if not blocks:
+        return
+    insert_at = len(lines)
+    for pos, line in enumerate(lines):
+        if line.strip().startswith("[user:"):
+            insert_at = pos
+            # Keep the user section's leading documentation attached to it:
+            # insert before that comment block, not between it and the header.
+            while insert_at > 0 \
+                    and lines[insert_at - 1].strip().startswith("#"):
+                insert_at -= 1
+            break
+    for block in blocks:
+        lines[insert_at:insert_at] = block + [""]
+        insert_at += len(block) + 1
+
+
 def patch_config_ini(text: str, glob: dict[str, str],
-                     users: dict[str, dict[str, str]]) -> str:
+                     users: dict[str, dict[str, str]],
+                     gpu: Detected | None = None,
+                     gpu_enabled: bool | None = None,
+                     pid_cleaner: bool = False) -> str:
     """Update values in place, preserving the user's comments and layout.
 
     Regenerating the whole file would throw away any notes an operator added,
@@ -1455,6 +1606,17 @@ def patch_config_ini(text: str, glob: dict[str, str],
                 for offset, key in enumerate(missing):
                     out.insert(insert_at + offset, f"{key} = {values[key]}")
                 break
+
+    # Optional sections follow the build choices: an enabled feature is written
+    # active before the user sections, a disabled one is removed from the file
+    # entirely (no commented-out template is left behind).
+    if gpu_enabled is None:
+        gpu_enabled = bool(gpu is not None and gpu.available)
+    _normalize_optional_sections(
+        out,
+        gpu_section_lines(gpu, bool(gpu_enabled)),
+        pidclean_section_lines(pid_cleaner),
+    )
 
     return "\n".join(out) + "\n"
 
@@ -1652,8 +1814,8 @@ def confirm_pid_cleaner(prompter: Prompter, default: bool,
                         cli_choice: bool | None) -> bool:
     """Ask whether the optional MPI PID Cleaner should be compiled in.
 
-    Default is no (safe: the cleaner terminates unowned MPI launchers), unless
-    a previous build-config.mk recorded it as enabled or --pid-clean was given.
+    Default is always no (safe: the cleaner terminates unowned MPI launchers);
+    only --pid-clean forces it on.
     """
     heading("MPI PID Cleaner")
     info("Optional background scanner that cleans up MPI launchers not owned "
@@ -1664,7 +1826,7 @@ def confirm_pid_cleaner(prompter: Prompter, default: bool,
               "(from command line)")
     else:
         choice = prompter.ask_yes_no(
-            "Enable MPI PID Cleaner? (default: no)", default)
+            "Enable MPI PID Cleaner? (default: no)", False)
     info(f"MPI PID Cleaner: {'enabled' if choice else 'disabled'}")
     return choice
 
@@ -2030,7 +2192,6 @@ def main() -> int:
     previous_topology = previous
     want_ht = (args.topology_ht if args.topology_ht is not None
                else previous_topology.get("ht") == "1")
-    previous_pid_cleaner = previous.get("pid_cleaner") == "1"
     topo = probe_topology(include_ht=False)
     topo_ht = probe_topology(include_ht=True) if (want_ht and cpu.smt) else None
 
@@ -2059,8 +2220,7 @@ def main() -> int:
     gpu_enabled = confirm_gpu(prompter, gpu,
                               default=bool(gpu is not None and gpu.available),
                               cli_choice=args.gpu)
-    pid_cleaner = confirm_pid_cleaner(prompter, previous_pid_cleaner,
-                                      args.pid_cleaner)
+    pid_cleaner = confirm_pid_cleaner(prompter, False, args.pid_cleaner)
 
     topology: tuple[str, bool] | None = None
     topology_cpus: int | None = None
@@ -2099,29 +2259,24 @@ def main() -> int:
            f"GPU {'on' if gpu_enabled else 'off'}; "
            f"PID cleaner {'on' if pid_cleaner else 'off'})")
 
-    must_write_config = (
-        cfg is None
-        or args.force_config
-        or bool((cfg or {}).get("misplaced_globals"))
-        or glob != {k: (existing_global or {}).get(k) for k in GLOBAL_KEYS}
-        or users != existing_users
-    )
-    if must_write_config:
-        if args.config.is_file():
-            old_text = args.config.read_text()
-            new_ini = patch_config_ini(old_text, glob, users)
-            if old_text != new_ini:
-                write_config_ini(args.config, new_ini, args.dry_run)
+    if args.config.is_file():
+        old_text = args.config.read_text()
+        new_ini = patch_config_ini(old_text, glob, users, gpu=gpu,
+                                   gpu_enabled=gpu_enabled,
+                                   pid_cleaner=pid_cleaner)
+        if old_text != new_ini:
+            wrote = write_config_ini(args.config, new_ini, args.dry_run)
+            if wrote:
                 ok(f"{args.config.name} updated (comments preserved)")
-            else:
-                info(f"{args.config.name} already up to date")
         else:
-            new_ini = render_config_ini(glob, users, cpu,
-                                        gpu=gpu, gpu_enabled=gpu_enabled)
-            write_config_ini(args.config, new_ini, args.dry_run)
-            ok(f"{args.config.name} created")
+            info(f"{args.config.name} already up to date")
     else:
-        info(f"{args.config.name} left untouched")
+        new_ini = render_config_ini(glob, users, cpu, gpu=gpu,
+                                    gpu_enabled=gpu_enabled,
+                                    pid_cleaner=pid_cleaner)
+        wrote = write_config_ini(args.config, new_ini, args.dry_run)
+        if wrote:
+            ok(f"{args.config.name} created")
 
     if topology is not None:
         if not generate_topology(mode, topology[0], topology[1], args.dry_run):

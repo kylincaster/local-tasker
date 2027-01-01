@@ -83,8 +83,8 @@ slots = 10
 GPU_ID = "0"
 # Over-memory policy: increase | kill
 GPU_MEMORY_POLICY = increase
-# Monitoring interval in seconds (default 5)
-GPU_MONITOR_INTERVAL = 5
+# Monitoring interval in seconds (default 20)
+GPU_MONITOR_INTERVAL = 20
 
 
 # ---- MPI PID Cleaner (optional) --------------------------------------------

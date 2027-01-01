@@ -26,6 +26,8 @@
 set -u
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
+OWNER_UID=${SUDO_UID:-$(stat -c %u "$REPO")}
+OWNER_GID=${SUDO_GID:-$(stat -c %g "$REPO")}
 WORK=$(mktemp -d /tmp/pidclean-selftest.XXXXXX)
 CHMOD_OK=0
 PASS=0
@@ -40,6 +42,14 @@ ok()   { PASS=$((PASS+1)); printf '  ok    %s\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; }
 skip() { SKIP=$((SKIP+1)); printf '  skip  %s\n' "$1"; }
 hdr()  { printf '\n=== %s ===\n' "$1"; }
+
+hand_back_artifacts() {
+    [ -e "$WORK" ] || return 0
+    # Hand kept artifacts back to the invoking user so they need no sudo to
+    # inspect or delete them later.
+    chown -R "$OWNER_UID:$OWNER_GID" "$WORK" 2>/dev/null || true
+    chmod -R u+rwX,go+rX "$WORK" 2>/dev/null || true
+}
 
 cleanup() {
     if [ "$KEEP_ARTIFACTS" != "1" ]; then
@@ -59,9 +69,11 @@ cleanup() {
         if [ "${FAIL:-0}" -eq 0 ]; then
             rm -rf "$WORK"
         else
+            hand_back_artifacts
             echo "artifacts kept for debugging: $WORK"
         fi
     else
+        hand_back_artifacts
         echo "artifacts kept in $WORK"
     fi
 }

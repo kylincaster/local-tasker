@@ -60,6 +60,8 @@ hdr() { printf '\n=== %s ===\n' "$1"; }
 proc_cpu_ticks() { awk '{print $14+$15}' "/proc/$1/stat" 2>/dev/null; }
 
 OUT_BASE=${LT_V2_TEST_OUTDIR:-$(pwd)}
+OWNER_UID=${SUDO_UID:-$(stat -c %u "$REPO")}
+OWNER_GID=${SUDO_GID:-$(stat -c %g "$REPO")}
 WORK=$(mktemp -d "$OUT_BASE/lt-v2-root-selftest.XXXXXX")
 BIN="$WORK/bin"
 RUN="$WORK/run"
@@ -69,6 +71,14 @@ DB="$RUN/lt.db"
 LOG="$RUN/server.log"
 HUB_PID=
 JOB_IDS=""
+
+hand_back_artifacts() {
+    [ -e "$WORK" ] || return 0
+    # Hand kept artifacts back to the invoking user so they need no sudo to
+    # inspect or delete them later.
+    chown -R "$OWNER_UID:$OWNER_GID" "$WORK" 2>/dev/null || true
+    chmod -R u+rwX,go+rX "$WORK" 2>/dev/null || true
+}
 
 cleanup() {
     if [ -n "$HUB_PID" ]; then
@@ -83,9 +93,9 @@ cleanup() {
     fi
     # Kill any leftover test helper processes identified by our temp path.
     pkill -KILL -f "$RUN/ltmpicleaner" 2>/dev/null || true
-    # Make the artifacts readable by the invoking (non-root) user too.
-    chmod -R a+rX "$WORK" 2>/dev/null || true
+    # Make the artifacts readable/removable by the invoking (non-root) user too.
     if [ "${KEEP:-1}" = "1" ]; then
+        hand_back_artifacts
         echo "artifacts kept in $WORK"
     else
         rm -rf "$WORK"

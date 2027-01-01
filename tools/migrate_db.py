@@ -8,7 +8,7 @@ Differences (both Jobs and Finished tables):
   - wall_time, pause_time, pause_duration added (default 0)
 
 Usage:
-  python3 migrate_db.py old.db new.db
+  python3 tools/migrate_db.py old.db new.db
 
 The new.db is updated in-place (WAL mode, write-ahead).  Backup first.
 migration from 2.1.2 to 2.1.3 versions with wall-time limits

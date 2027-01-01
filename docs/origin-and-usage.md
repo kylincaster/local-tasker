@@ -309,7 +309,7 @@ Spooler can be installed and run on the same machine at the same time:
 
 Migrating from "Task Spooler PLUS 2.x"? The README has a dedicated checklist:
 the environment-variable map, the database rename (including the `uid`
-column migration via `migrate_db.py`), the socket path, leftover
+column migration via `tools/migrate_db.py`), the socket path, leftover
 `TASK_SPOOLER_*` cgroup directories, the systemd unit swap, and the
 protocol pairing — client and server must be replaced together.
 

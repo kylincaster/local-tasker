@@ -1,10 +1,12 @@
 #!/bin/bash
 # local-tasker manual regression test script
-# Run with:  sudo ./manual_test.sh
+# Run with:  sudo ./test/manual_test.sh
 # Requires a running local-tasker server (auto-started if root).
 # All tests use short sleep commands so the suite completes quickly.
 
 set -e
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+cd "$REPO" || exit 1
 LT=./local-tasker
 PASS=0
 FAIL=0

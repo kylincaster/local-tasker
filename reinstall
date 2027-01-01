@@ -1,7 +1,0 @@
-#!/bin/bash
-
-local-tasker -K
-make clean
-make
-sudo make uninstall
-sudo make install

@@ -8,6 +8,11 @@
 # but a v2-only host would produce a server that refuses to start.
 set -e
 
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$SCRIPT_DIR/.." && pwd)
+
+cd "$REPO" || exit 1
+
 if [ ! -f build-config.mk ] && [ -f make.py ]; then
     echo "No build-config.mk yet. Run ./make.py first to match this host,"
     echo "or continue to use the default (release, cgroups v1, no CPU binding)."

@@ -147,7 +147,7 @@ make GPU=1                      # enable GPU support (auto-detected by ./make.py
 make GPU=0                      # force the CPU-only build
 make CGROUP_V2=1 LT_CPU_BIND=1 GPU=1  # combined
 make clean                      # remove objects and all binaries
-./install_make                  # install to /usr/local (root required)
+./tools/install_make            # install to /usr/local (root required)
 ```
 
 The switches are booleans: `1/true/yes/on` enable, `0/false/no/off` disable. `./make.py` automatically detects an NVIDIA GPU via `nvidia-smi`; when one is found it asks whether to enable the GPU build (default yes) and records `LT_DEFAULT_GPU := 1`, falling back to the CPU-only build when absent or declined. `--gpu` / `--no-gpu` skip the question. Every variant links to the same binary names, so check what you built:

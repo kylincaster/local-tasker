@@ -108,6 +108,8 @@ hdr()  { printf '\n=== %s ===\n' "$1"; }
 
 FIRST_JOBID=$(( 8000000 + ($$ % 900000) ))
 OUT_BASE=${LT_GPU_TEST_OUTDIR:-$(pwd)}
+OWNER_UID=${SUDO_UID:-$(stat -c %u "$REPO")}
+OWNER_GID=${SUDO_GID:-$(stat -c %g "$REPO")}
 WORK=$(mktemp -d "$OUT_BASE/lt-gpu-root-selftest.XXXXXX")
 BIN="$WORK/bin"
 RUN="$WORK/run"
@@ -121,6 +123,14 @@ JOB_IDS=""
 BAD_NODE=""
 TOTAL_MIB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1 | tr -d ' ')
 GPU_COUNT=$(nvidia-smi --query-gpu=index --format=csv,noheader | grep -c .)
+
+hand_back_artifacts() {
+    [ -e "$WORK" ] || return 0
+    # Hand kept artifacts back to the invoking user so they need no sudo to
+    # inspect or delete them later.
+    chown -R "$OWNER_UID:$OWNER_GID" "$WORK" 2>/dev/null || true
+    chmod -R u+rwX,go+rX "$WORK" 2>/dev/null || true
+}
 
 cleanup() {
     if [ -n "$HUB_PID" ] && kill -0 "$HUB_PID" 2>/dev/null; then
@@ -148,8 +158,8 @@ cleanup() {
             rmdir "$d" 2>/dev/null || true
         done
     done
-    chmod -R a+rX "$WORK" 2>/dev/null || true
     if [ "${KEEP:-1}" = "1" ]; then
+        hand_back_artifacts
         echo "artifacts kept in $WORK"
     else
         rm -rf "$WORK"

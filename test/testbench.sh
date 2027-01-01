@@ -1,5 +1,8 @@
 #!/bin/bash
 
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+cd "$REPO" || exit 1
+
 # Some simple tasks
 ./local-tasker -K
 ./local-tasker ls

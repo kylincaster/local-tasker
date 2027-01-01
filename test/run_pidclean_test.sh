@@ -4,9 +4,9 @@
 # hub again when this script started it.
 #
 # Usage (sudo is used automatically when not already root):
-#   ./run_pidclean_test.sh
+#   ./test/run_pidclean_test.sh
 #
-# Results:
+# Results (owned by the invoking user, so they can be removed without sudo):
 #   /tmp/pidclean-result.txt   test output
 #   /tmp/lt-service.log        server stdout/stderr (contains [pidclean] lines)
 
@@ -21,7 +21,9 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 2
 fi
 
-REPO=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+OWNER_UID=${SUDO_UID:-$(stat -c %u "$REPO")}
+OWNER_GID=${SUDO_GID:-$(stat -c %g "$REPO")}
 HUB="$REPO/local-taskerhub"
 CLIENT="$REPO/local-tasker"
 CONFIG="$REPO/config.ini"
@@ -54,6 +56,13 @@ cleanup() {
             kill "$HUB_BG" 2>/dev/null || true
         fi
     fi
+    # Hand the generated logs back to the invoking user so no sudo is needed
+    # to inspect or delete them later.
+    for f in "$SERVICE_LOG" "$RESULT_LOG"; do
+        [ -e "$f" ] || continue
+        chown "$OWNER_UID:$OWNER_GID" "$f" 2>/dev/null || true
+        chmod u+rw,go+r "$f" 2>/dev/null || true
+    done
 }
 trap cleanup EXIT INT TERM
 

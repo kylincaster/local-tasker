@@ -281,7 +281,7 @@ Task Spooler 可以装在同一台机器上同时运行：
 | systemd 单元 | `task-spooler.service` | `local-tasker.service` |
 
 从“Task Spooler PLUS 2.x”迁移？README 有一份专门的清单：环境变量对照、
-数据库改名（含 `migrate_db.py` 处理 `uid` 列）、socket 路径、残留的
+数据库改名（含 `tools/migrate_db.py` 处理 `uid` 列）、socket 路径、残留的
 `TASK_SPOOLER_*` cgroup 目录、systemd 单元替换，以及协议配对——客户端和
 服务端必须成对替换。
 

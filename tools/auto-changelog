@@ -1,5 +1,6 @@
 #!/bin/bash
 
+cd "$(dirname "$0")/.." || exit 1
 auto-changelog --sort-commits date-desc
 git add CHANGELOG.md
 git commit -m "update changelog"

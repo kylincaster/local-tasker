@@ -26,6 +26,7 @@ mkcopy(){ # $1 = destination
       --exclude=obj --exclude='obj-*' --exclude=.git --exclude=build \
       --exclude='local-tasker*' --exclude='*.db*' --exclude=logs \
       --exclude=build-config.mk --exclude='lt_out.*' --exclude=log.txt \
+      --exclude='lt-gpu-root-selftest.*' --exclude='lt-v2-root-selftest.*' \
       . ) | ( cd "$1" && tar -xf - )
   # config.ini is machine-local; start each case from the template.
   rm -f "$1/config.ini" "$1/config.ini.bak"

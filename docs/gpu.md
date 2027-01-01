@@ -23,9 +23,9 @@ GPU 版本额外编译以下源文件（CPU 版本不会链接）：
 
 `./make.py` 会自动运行 `nvidia-smi --query-gpu=...` 检测 NVIDIA GPU：
 
-- 检测到可用 GPU：自动选择 GPU 版本，写入 `LT_DEFAULT_GPU := 1` 到 `build-config.mk`，之后普通的 `make` / `make install` 都使用 GPU 版本。
-- 未检测到 GPU：自动回退 CPU 版本。
-- 可用 `./make.py --gpu` / `./make.py --no-gpu` 强制覆盖。
+- 检测到可用 GPU：交互式运行 `./make.py` 会询问是否启用 GPU 版本，默认 `yes`（回车或 `--yes` 均启用），并写入 `LT_DEFAULT_GPU := 1` 到 `build-config.mk`，之后普通的 `make` / `make install` 都使用 GPU 版本。回答 `n` 则写入 `0` 并使用纯 CPU 版本。
+- 未检测到 GPU：直接使用 CPU 版本，不询问。
+- `--gpu` / `--no-gpu` 强制指定并跳过该询问。
 
 `local-tasker -V`、`local-taskerhub -V` 以及服务端诊断横幅会报告 `gpu on/off`：
 

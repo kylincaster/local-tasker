@@ -37,9 +37,10 @@ Usage
     ./make.py --pid-clean
     ./make.py --no-pid-clean
 
-    # GPU support is enabled automatically when an NVIDIA GPU is detected:
-    ./make.py --gpu         # force GPU support on
-    ./make.py --no-gpu      # build the CPU-only variant
+    # GPU support is detected when an NVIDIA GPU is present and proposed
+    # (default: yes); the user still confirms it unless --gpu/--no-gpu was given:
+    ./make.py --gpu         # force GPU support on (skip the question)
+    ./make.py --no-gpu      # build the CPU-only variant (skip the question)
 
 Exit status: 0 on success, 1 on an environment/config problem, 2 on bad usage.
 """
@@ -916,8 +917,9 @@ def propose_mode(cpu: Detected, cg: Detected, tc: Detected,
     recommendation stays on the plain build and the binding modes are only
     reported as available. The cgroup backend, in contrast, *must* match the
     host or the server refuses to start, so that is what the proposal follows.
-    GPU support is orthogonal to the mode and is enabled automatically when an
-    NVIDIA GPU is detected (unless --no-gpu was given).
+    GPU support is orthogonal to the mode. When an NVIDIA GPU is detected it
+    is proposed as enabled (the interactive confirmation still asks, defaulting
+    to yes); --no-gpu disables it and --gpu forces it on.
     """
     notes: list[str] = []
 
@@ -951,8 +953,8 @@ def propose_mode(cpu: Detected, cg: Detected, tc: Detected,
             else:
                 notes.append(f"GPU support disabled by --no-gpu: {gpu.reason}")
         elif gpu.available:
-            notes.append("GPU support enabled automatically "
-                         f"(auto-detected {len(gpu.devices)} NVIDIA GPU(s): "
+            notes.append("GPU support proposed (default: yes) "
+                         f"(detected {len(gpu.devices)} NVIDIA GPU(s): "
                          f"{names})")
         else:
             notes.append(f"GPU support unavailable: {gpu.reason}; building "
@@ -1134,7 +1136,7 @@ def write_build_config(mode: str, cpu: Detected, cg: Detected, tc: Detected,
                          "configure time)")
     else:
         if gpu is not None and gpu.available:
-            gpu_state = "disabled (--no-gpu)"
+            gpu_state = "disabled (user chose CPU-only)"
         elif gpu is not None:
             gpu_state = f"disabled (no NVIDIA GPU detected: {gpu.reason})"
         else:
@@ -1616,6 +1618,36 @@ def print_report(cpu: Detected, cg: Detected, tc: Detected,
 # ---------------------------------------------------------------------------
 
 
+def confirm_gpu(prompter: Prompter, gpu: Detected, default: bool,
+                cli_choice: bool | None) -> bool:
+    """Ask whether the GPU-enabled build should be installed.
+
+    Detection only decides what to propose: when an NVIDIA GPU is present the
+    default is yes, but the user can still decline and get the CPU-only build.
+    --gpu / --no-gpu skip the question, and a host without a detected GPU is
+    never offered (or forced unless --gpu was given).
+    """
+    heading("GPU support")
+    if gpu.available:
+        names = ", ".join(f"GPU {d.index} {d.name} ({d.memory_total} MiB)"
+                          for d in gpu.devices)
+        info(f"Detected {len(gpu.devices)} NVIDIA GPU(s): {names}")
+    else:
+        info(f"No NVIDIA GPU detected: {gpu.reason}")
+    if cli_choice is not None:
+        choice = cli_choice
+        print(f"  Enable GPU support? {'yes' if choice else 'no'} "
+              "(from command line)")
+    elif not gpu.available:
+        choice = False
+        info("GPU support: disabled (no NVIDIA GPU detected)")
+        return choice
+    else:
+        choice = prompter.ask_yes_no("Enable GPU support? (default: yes)", default)
+    info(f"GPU support: {'enabled' if choice else 'disabled'}")
+    return choice
+
+
 def confirm_pid_cleaner(prompter: Prompter, default: bool,
                         cli_choice: bool | None) -> bool:
     """Ask whether the optional MPI PID Cleaner should be compiled in.
@@ -2003,8 +2035,8 @@ def main() -> int:
     topo_ht = probe_topology(include_ht=True) if (want_ht and cpu.smt) else None
 
     # ---- propose --------------------------------------------------------
-    # GPU support is orthogonal to the build mode: auto-enable it when an
-    # NVIDIA GPU is detected, unless --no-gpu or --gpu overrides the choice.
+    # GPU support is orthogonal to the build mode: propose it when an NVIDIA
+    # GPU is detected (default yes), then ask; --gpu/--no-gpu skip the question.
     gpu_enabled = bool(args.gpu is True or (args.gpu is None and gpu.available))
     proposal, notes = propose_mode(cpu, cg, tc, topo, gpu=gpu,
                                    gpu_choice=args.gpu)
@@ -2024,6 +2056,9 @@ def main() -> int:
 
     # ---- confirm --------------------------------------------------------
     mode = confirm_build_mode(prompter, proposal, cpu, cg, tc, topo)
+    gpu_enabled = confirm_gpu(prompter, gpu,
+                              default=bool(gpu is not None and gpu.available),
+                              cli_choice=args.gpu)
     pid_cleaner = confirm_pid_cleaner(prompter, previous_pid_cleaner,
                                       args.pid_cleaner)
 

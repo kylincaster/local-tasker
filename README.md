@@ -150,7 +150,7 @@ make clean                      # remove objects and all binaries
 ./install_make                  # install to /usr/local (root required)
 ```
 
-The switches are booleans: `1/true/yes/on` enable, `0/false/no/off` disable. `./make.py` automatically detects an NVIDIA GPU via `nvidia-smi` and records `LT_DEFAULT_GPU := 1` (falls back to the CPU-only build when absent); `--gpu` / `--no-gpu` override the detection. Every variant links to the same binary names, so check what you built:
+The switches are booleans: `1/true/yes/on` enable, `0/false/no/off` disable. `./make.py` automatically detects an NVIDIA GPU via `nvidia-smi`; when one is found it asks whether to enable the GPU build (default yes) and records `LT_DEFAULT_GPU := 1`, falling back to the CPU-only build when absent or declined. `--gpu` / `--no-gpu` skip the question. Every variant links to the same binary names, so check what you built:
 
 ```bash
 ./local-tasker -V    # e.g. "Build: cgroups v2, cpu-bind off, gpu on, release"

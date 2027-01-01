@@ -139,7 +139,7 @@ make clean                      # 清理对象文件和所有二进制
 ./install_make                  # 装到 /usr/local（需要 root）
 ```
 
-这些开关（DEBUG / CGROUP_V2 / LT_CPU_BIND / PID_CLEANER / GPU）都是布尔值：`1/true/yes/on` 开启，`0/false/no/off` 关闭。`./make.py` 会通过 `nvidia-smi` 自动检测 NVIDIA GPU，检测到就记录 `LT_DEFAULT_GPU := 1`（没有则自动使用 CPU 版本）；可用 `--gpu` / `--no-gpu` 覆盖。所有变体都链接成同名二进制，所以编译完要确认产物：
+这些开关（DEBUG / CGROUP_V2 / LT_CPU_BIND / PID_CLEANER / GPU）都是布尔值：`1/true/yes/on` 开启，`0/false/no/off` 关闭。`./make.py` 会通过 `nvidia-smi` 自动检测 NVIDIA GPU：检测到时会询问是否启用 GPU 版本，默认 `yes`，确认后记录 `LT_DEFAULT_GPU := 1`；未检测到或回答 `n` 则使用 CPU 版本。`--gpu` / `--no-gpu` 可跳过询问直接指定。所有变体都链接成同名二进制，所以编译完要确认产物：
 
 ```bash
 ./local-tasker -V    # 例如 "Build: cgroups v2, cpu-bind off, gpu on, release"

@@ -60,8 +60,10 @@ make GPU=0                                  # force CPU-only build
 make DEBUG=1                                # non-root test channel (see below)
 ```
 
-`./make.py` auto-detects NVIDIA GPUs via `nvidia-smi` and writes
-`LT_DEFAULT_GPU := 1` (otherwise 0); `--gpu` / `--no-gpu` override. The GPU
+`./make.py` auto-detects NVIDIA GPUs via `nvidia-smi`, asks whether to enable
+GPU support (default yes when a GPU is present), and writes
+`LT_DEFAULT_GPU := 1` or `0`; `--gpu` / `--no-gpu` skip the question and force
+the choice. The GPU
 build adds `-DLT_GPU`, `-DLT_GPU_VARIANT=on`, `-lpthread`, and the
 `gpu.o gpu_nvidia.o gpu_monitor.o gpu_db.o gpu_cgroups.o` server objects under
 an `obj*-gpu` directory. CPU builds link no GPU source/object/library. Full GPU
